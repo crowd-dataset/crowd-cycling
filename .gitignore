@@ -117,3 +117,6 @@ secret
 /data
 /videos
 output.txt
+
+# weights file
+traffic-light-detection/model_weights/roadmarkingsyolov8m.pt
