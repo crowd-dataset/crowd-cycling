@@ -1,26 +1,29 @@
-"""Safe local resolution and authenticated FTP download for source videos."""
+"""Local source video resolution and authenticated file-server download."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+from html.parser import HTMLParser
 import math
 import os
+from pathlib import Path, PurePosixPath
 import re
 import tempfile
-from typing import Any, Iterable
-from urllib.parse import urlparse
+from typing import Any, Iterable, Optional
+from urllib.parse import urljoin, urlparse
 
 import cv2
+import requests
+from tqdm import tqdm
 
 import common
 
-
-DEFAULT_FTP_BASE_URL = "https://files.mobility-squad.com/"
-DEFAULT_FTP_TIMEOUT_SECONDS = 20
-DEFAULT_FTP_MAX_PAGES = 500
+DEFAULT_BASE_URL = "https://files.mobility-squad.com/"
+DEFAULT_TIMEOUT_SECONDS = 300
+DEFAULT_MAX_PAGES = 500
 SOURCE_VIDEO_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv"}
-TEMP_DOWNLOAD_DIR_PREFIX = ".source-video-download-"
+SERVER_ALIASES = ("tue4", "tue5")
 
 
 def _safe_config(key: str, default: Any = "") -> Any:
@@ -31,42 +34,23 @@ def _safe_config(key: str, default: Any = "") -> Any:
     return default if value is None or value == "" else value
 
 
-def _safe_secret(key: str, default: str = "") -> str:
-    getter = getattr(common, "get_secrets", None)
-    if getter is None:
-        return str(default)
+def _safe_secret(key: str) -> str:
     try:
-        value = getter(key)
+        value = common.get_secrets(key)
     except Exception:
-        return str(default)
-    return str(default) if value is None or value == "" else str(value).strip()
+        return ""
+    return str(value or "").strip()
 
 
-def _credential(env_name: str, config_key: str) -> str:
-    """Resolve authentication without ever logging the resolved value."""
-    environment = os.environ.get(env_name, "").strip()
-    if environment:
-        return environment
-    secret = _safe_secret(config_key, "")
-    if secret:
-        return secret
-    return str(_safe_config(config_key, "") or "").strip()
+def _credential(environment_name: str, secret_key: str) -> str:
+    return os.environ.get(environment_name, "").strip() or _safe_secret(secret_key)
 
 
-def _positive_int_config(key: str, default: int) -> int:
-    try:
-        value = int(float(_safe_config(key, default)))
-    except (TypeError, ValueError):
-        return int(default)
-    return value if value > 0 else int(default)
-
-
-def _repo_path(path: str) -> str:
-    path = os.path.expanduser(str(path or "").strip())
-    if os.path.isabs(path):
-        return os.path.abspath(path)
-    root = getattr(common, "root_dir", None) or os.getcwd()
-    return os.path.abspath(os.path.join(str(root), path))
+def _project_path(value: str) -> str:
+    path = Path(str(value or "").strip()).expanduser()
+    if not path.is_absolute():
+        path = Path(common.root_dir) / path
+    return str(path)
 
 
 def valid_source_video_id(source_video_id: str) -> bool:
@@ -74,7 +58,6 @@ def valid_source_video_id(source_video_id: str) -> bool:
 
 
 def video_is_usable(path: str) -> bool:
-    """Require a non-empty file, valid FPS, and at least one decodable frame."""
     try:
         if not os.path.isfile(path) or os.path.getsize(path) <= 0:
             return False
@@ -90,8 +73,6 @@ def video_is_usable(path: str) -> bool:
             return False
         ok, frame = capture.read()
         return bool(ok and frame is not None)
-    except Exception:
-        return False
     finally:
         capture.release()
 
@@ -105,67 +86,43 @@ class SourceVideoSettings:
     username: str = ""
     password: str = ""
     token: str = ""
-    timeout_seconds: int = DEFAULT_FTP_TIMEOUT_SECONDS
-    max_pages: int = DEFAULT_FTP_MAX_PAGES
+    timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS
+    max_pages: int = DEFAULT_MAX_PAGES
 
 
-def project_source_video_settings(
-    video_roots: Iterable[str],
-    *,
-    download_enabled: bool,
-) -> SourceVideoSettings:
-    roots = tuple(
-        _repo_path(path)
-        for path in video_roots
-        if str(path or "").strip()
-    ) or (_repo_path("videos"),)
-    configured_download_dir = str(
-        _safe_config("convoy_context_video_download_dir", "") or ""
-    ).strip()
-    download_dir = _repo_path(configured_download_dir) if configured_download_dir else roots[0]
-    base_url = os.environ.get("FTP_BASE_URL", "").strip() or str(
-        _safe_config("ftp_base_url", DEFAULT_FTP_BASE_URL) or DEFAULT_FTP_BASE_URL
-    ).strip()
-    return SourceVideoSettings(
-        video_roots=roots,
-        download_dir=download_dir,
-        download_enabled=bool(download_enabled),
-        base_url=base_url,
-        username=_credential("FTP_USERNAME", "ftp_username"),
-        password=_credential("FTP_PASSWORD", "ftp_password"),
-        token=_credential("FTP_TOKEN", "ftp_token"),
-        timeout_seconds=_positive_int_config(
-            "convoy_context_ftp_timeout_seconds",
-            DEFAULT_FTP_TIMEOUT_SECONDS,
-        ),
-        max_pages=_positive_int_config(
-            "convoy_context_ftp_max_pages",
-            DEFAULT_FTP_MAX_PAGES,
-        ),
-    )
+class _LinkParser(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__()
+        self.links: list[tuple[str, str]] = []
+        self._href = ""
+        self._text: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
+        if tag.lower() != "a":
+            return
+        self._href = dict(attrs).get("href") or ""
+        self._text = []
+
+    def handle_data(self, data: str) -> None:
+        if self._href:
+            self._text.append(data)
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag.lower() == "a" and self._href:
+            self.links.append((self._href, "".join(self._text).strip()))
+            self._href = ""
+            self._text = []
 
 
 class SourceVideoProvider:
-    """Resolve usable local videos and atomically promote verified downloads."""
-
-    def __init__(
-        self,
-        settings: SourceVideoSettings,
-        *,
-        logger: Any,
-        helper_class: Any = None,
-    ) -> None:
+    def __init__(self, settings: SourceVideoSettings, *, logger: Any) -> None:
         self.settings = settings
         self.logger = logger
-        self.helper_class = helper_class
 
     def _validated_id(self, source_video_id: str) -> str:
         source_id = str(source_video_id or "").strip()
         if not valid_source_video_id(source_id):
-            self.logger.warning(
-                f"Refusing unsafe source video id {source_id!r}; expected letters, "
-                "numbers, underscore, or hyphen."
-            )
+            self.logger.warning(f"Unsafe source video id ignored: {source_id!r}")
             return ""
         return source_id
 
@@ -173,18 +130,12 @@ class SourceVideoProvider:
         source_id = self._validated_id(source_video_id)
         if not source_id:
             return ""
-        search_roots = list(self.settings.video_roots)
-        if self.settings.download_dir not in search_roots:
-            search_roots.insert(0, self.settings.download_dir)
-        for root in search_roots:
+        roots = list(dict.fromkeys((self.settings.download_dir, *self.settings.video_roots)))
+        for root in roots:
             if not os.path.isdir(root):
                 continue
             for current_root, dirs, files in os.walk(root):
-                dirs[:] = sorted(
-                    name
-                    for name in dirs
-                    if not name.startswith(TEMP_DOWNLOAD_DIR_PREFIX)
-                )
+                dirs[:] = sorted(name for name in dirs if not name.startswith(".source-video-download-"))
                 for name in sorted(files):
                     stem, extension = os.path.splitext(name)
                     if stem != source_id or extension.lower() not in VIDEO_EXTENSIONS:
@@ -192,118 +143,162 @@ class SourceVideoProvider:
                     candidate = os.path.abspath(os.path.join(current_root, name))
                     if not os.path.islink(candidate) and video_is_usable(candidate):
                         return candidate
-                    self.logger.warning(
-                        f"Ignoring unreadable local source video: {candidate}"
-                    )
         return ""
 
-    def _helper(self) -> Any:
-        helper_class = self.helper_class
-        if helper_class is None:
-            from helper_script import Youtube_Helper
+    def _session(self) -> requests.Session:
+        session = requests.Session()
+        if self.settings.username and self.settings.password:
+            session.auth = (self.settings.username, self.settings.password)
+        session.headers.update({"User-Agent": "crowd-cycling-source-video/1.0"})
+        return session
 
-            helper_class = Youtube_Helper
-        return helper_class.__new__(helper_class)
+    def _params(self) -> Optional[dict[str, str]]:
+        return {"token": self.settings.token} if self.settings.token else None
 
-    @staticmethod
-    def _inside_directory(path: str, directory: str) -> bool:
+    def _same_origin(self, url: str) -> bool:
+        expected = urlparse(self.settings.base_url)
+        actual = urlparse(url)
+        return (expected.scheme.lower(), expected.netloc.lower()) == (
+            actual.scheme.lower(), actual.netloc.lower()
+        )
+
+    def _fetch(self, session: requests.Session, url: str, *, stream: bool = False) -> Optional[requests.Response]:
+        if not self._same_origin(url):
+            return None
         try:
-            return os.path.commonpath(
-                [os.path.realpath(path), os.path.realpath(directory)]
-            ) == os.path.realpath(directory)
-        except ValueError:
+            response = session.get(
+                url,
+                timeout=self.settings.timeout_seconds,
+                params=self._params(),
+                stream=stream,
+            )
+            if response.status_code == 404:
+                response.close()
+                return None
+            response.raise_for_status()
+            return response
+        except requests.RequestException as error:
+            safe_text = str(error)
+            if self.settings.token:
+                safe_text = safe_text.replace(self.settings.token, "[redacted]")
+            self.logger.warning(f"Source video request failed: {safe_text}")
+            return None
+
+    def _locate_url(self, session: requests.Session, filename: str) -> str:
+        base = self.settings.base_url.rstrip("/") + "/"
+        for alias in SERVER_ALIASES:
+            direct = urljoin(base, f"v/{alias}/files/{filename}")
+            response = self._fetch(session, direct, stream=True)
+            if response is not None:
+                response.close()
+                return direct
+
+        target = filename.lower()
+        visited: set[str] = set()
+        stack = [urljoin(base, f"v/{alias}/browse") for alias in SERVER_ALIASES]
+        while stack and len(visited) < self.settings.max_pages:
+            page = stack.pop()
+            if page in visited:
+                continue
+            visited.add(page)
+            response = self._fetch(session, page)
+            if response is None:
+                continue
+            parser = _LinkParser()
+            parser.feed(response.text)
+            response.close()
+            for href, anchor_text in parser.links:
+                full = urljoin(page, href)
+                path = urlparse(full).path
+                if "/files/" in path:
+                    tail = PurePosixPath(path).name.lower()
+                    if tail == target or anchor_text.strip().lower() == target:
+                        return full
+                elif href.startswith("/v/") and "/browse" in href and self._same_origin(full):
+                    stack.append(full)
+        return ""
+
+    def _stream_download(self, session: requests.Session, url: str, destination: str) -> bool:
+        response = self._fetch(session, url, stream=True)
+        if response is None:
             return False
+        expected = int(response.headers.get("content-length", 0) or 0)
+        written = 0
+        try:
+            with open(destination, "wb") as handle, tqdm(
+                total=expected or None,
+                unit="B",
+                unit_scale=True,
+                unit_divisor=1024,
+                desc=f"Downloading {Path(destination).name}",
+            ) as progress:
+                for chunk in response.iter_content(chunk_size=1024 * 1024):
+                    if not chunk:
+                        continue
+                    handle.write(chunk)
+                    written += len(chunk)
+                    progress.update(len(chunk))
+        finally:
+            response.close()
+        return written > 0 and (expected == 0 or written == expected)
 
     def download(self, source_video_id: str) -> str:
         source_id = self._validated_id(source_video_id)
         if not source_id or not self.settings.download_enabled:
             return ""
-
         existing = self.find_local(source_id)
         if existing:
             return existing
-        if not self.settings.base_url:
-            self.logger.warning(
-                f"Cannot download {source_id}.mp4: FTP base URL is not configured."
-            )
+
+        parsed = urlparse(self.settings.base_url)
+        if parsed.scheme.lower() not in {"http", "https"}:
+            self.logger.warning("Source video server URL must use HTTP or HTTPS")
             return ""
-        parsed_base_url = urlparse(self.settings.base_url)
-        if parsed_base_url.scheme.lower() not in {"http", "https"}:
-            self.logger.warning(
-                f"Cannot download {source_id}.mp4: the file-server URL must use "
-                "HTTP or HTTPS."
-            )
-            return ""
-        has_credentials = bool(
-            self.settings.username or self.settings.password or self.settings.token
-        )
-        if has_credentials and parsed_base_url.scheme.lower() != "https":
-            self.logger.warning(
-                f"Cannot download {source_id}.mp4: refusing to send file-server "
-                "credentials over plaintext HTTP."
-            )
+        if (self.settings.username or self.settings.password or self.settings.token) and parsed.scheme.lower() != "https":
+            self.logger.warning("Refusing to send source video credentials over HTTP")
             return ""
 
         os.makedirs(self.settings.download_dir, exist_ok=True)
-        self.logger.info(
-            f"Source video {source_id}.mp4 is missing; downloading it through FTP "
-            f"to {self.settings.download_dir}."
-        )
-        try:
+        filename = f"{source_id}.mp4"
+        final_path = os.path.join(self.settings.download_dir, filename)
+        with self._session() as session:
+            url = self._locate_url(session, filename)
+            if not url:
+                self.logger.warning(f"Source video not found on server: {filename}")
+                return ""
             with tempfile.TemporaryDirectory(
-                prefix=f"{TEMP_DOWNLOAD_DIR_PREFIX}{source_id}-",
+                prefix=f".source-video-download-{source_id}-",
                 dir=self.settings.download_dir,
             ) as temporary_dir:
-                helper = self._helper()
-                result = helper.download_videos_from_ftp(
-                    filename=source_id,
-                    base_url=self.settings.base_url,
-                    out_dir=temporary_dir,
-                    username=self.settings.username or None,
-                    password=self.settings.password or None,
-                    token=self.settings.token or None,
-                    timeout=int(self.settings.timeout_seconds),
-                    max_pages=int(self.settings.max_pages),
-                )
-                if not result:
-                    self.logger.warning(
-                        f"FTP did not find a usable source video for {source_id}."
-                    )
-                    return ""
-
-                temporary_path = os.path.abspath(str(result[0]))
-                expected_name = f"{source_id}.mp4"
-                if (
-                    not self._inside_directory(temporary_path, temporary_dir)
-                    or os.path.basename(temporary_path) != expected_name
-                    or os.path.islink(temporary_path)
-                    or not os.path.isfile(temporary_path)
-                ):
-                    self.logger.warning(
-                        f"FTP returned an unexpected path for {source_id}; ignoring it."
-                    )
+                temporary_path = os.path.join(temporary_dir, filename)
+                if not self._stream_download(session, url, temporary_path):
+                    self.logger.warning(f"Incomplete source video download: {filename}")
                     return ""
                 if not video_is_usable(temporary_path):
-                    self.logger.warning(
-                        f"Downloaded source video {source_id}.mp4 is not readable."
-                    )
+                    self.logger.warning(f"Downloaded source video is unreadable: {filename}")
                     return ""
-
-                final_path = os.path.abspath(
-                    os.path.join(self.settings.download_dir, expected_name)
-                )
-                if (
-                    os.path.exists(final_path)
-                    and not os.path.islink(final_path)
-                    and video_is_usable(final_path)
-                ):
-                    return final_path
                 os.replace(temporary_path, final_path)
-                self.logger.info(f"Downloaded and verified source video: {final_path}")
-                return final_path
-        except Exception as exc:
-            self.logger.warning(f"FTP video download failed for {source_id}: {exc}")
-            return ""
+
+        self.logger.info(f"Downloaded and verified source video: {final_path}")
+        return final_path
+
+
+def project_source_video_settings(video_roots: Iterable[str], *, download_enabled: bool) -> SourceVideoSettings:
+    roots = tuple(_project_path(path) for path in video_roots if str(path or "").strip())
+    if not roots:
+        roots = (_project_path("videos"),)
+    return SourceVideoSettings(
+        video_roots=roots,
+        download_dir=roots[0],
+        download_enabled=bool(download_enabled),
+        base_url=os.environ.get("FTP_BASE_URL", "").strip()
+        or str(_safe_config("ftp_base_url", DEFAULT_BASE_URL)),
+        username=_credential("FTP_USERNAME", "ftp_username"),
+        password=_credential("FTP_PASSWORD", "ftp_password"),
+        token=_credential("FTP_TOKEN", "ftp_token"),
+        timeout_seconds=DEFAULT_TIMEOUT_SECONDS,
+        max_pages=DEFAULT_MAX_PAGES,
+    )
 
 
 def build_source_video_provider(
@@ -311,14 +306,8 @@ def build_source_video_provider(
     *,
     download_enabled: bool,
     logger: Any,
-    helper_class: Any = None,
 ) -> SourceVideoProvider:
-    settings = project_source_video_settings(
-        video_roots,
-        download_enabled=download_enabled,
-    )
     return SourceVideoProvider(
-        settings,
+        project_source_video_settings(video_roots, download_enabled=download_enabled),
         logger=logger,
-        helper_class=helper_class,
     )

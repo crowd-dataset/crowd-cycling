@@ -94,6 +94,7 @@ secret
 *.pyc
 *.egg-info/
 .vscode/
+.pytest_cache
 
 # Ignore all files starting with an underscore.
 **/_*

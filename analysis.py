@@ -11,12 +11,6 @@ import common
 from custom_logger import CustomLogger
 from logmod import logs
 from utils.bicyclist_detect import Algorithm
-from utils.convoy_context import (
-    ConvoyContextAnnotator,
-    ConvoyContextConfig,
-    empty_member_context,
-    empty_sequence_context,
-)
 from utils.cyclist_sequences import (
     SequenceConfig,
     build_cyclist_passage_candidates,
@@ -25,7 +19,6 @@ from utils.cyclist_sequences import (
     enrich_crossing_events,
     find_successive_sequences,
 )
-from utils.source_video import build_source_video_provider
 
 
 logs(show_level=common.get_configs("logger_level"), show_color=True)
@@ -39,8 +32,6 @@ SEQUENCE_OUTPUT_FILE_NAME = "cyclist_crossing_sequences.csv"
 SEQUENCE_MEMBERS_FILE_NAME = "cyclist_crossing_sequence_members.csv"
 CONVOY_CANDIDATE_FILE_NAME = "cyclist_convoy_candidates.csv"
 CONVOY_CANDIDATE_MEMBERS_FILE_NAME = "cyclist_convoy_candidate_members.csv"
-CONVOY_CONTEXT_FILE_NAME = "cyclist_crossing_sequence_context.csv"
-CONVOY_MEMBER_CONTEXT_FILE_NAME = "cyclist_crossing_sequence_member_context.csv"
 
 
 def _cfg_float(key: str, default: float) -> float:
@@ -85,31 +76,6 @@ def _cfg_bool(key: str, default: bool) -> bool:
     return bool(default)
 
 
-def _cfg_string(key: str, default: str) -> str:
-    """Read a string config value with a safe fallback."""
-    try:
-        value = common.get_configs(key)
-    except Exception:
-        return str(default)
-    if value is None or not str(value).strip():
-        return str(default)
-    return str(value).strip()
-
-
-def _cfg_string_list(key: str, default: list[str]) -> list[str]:
-    """Read a string-list config value with a safe fallback."""
-    try:
-        value = common.get_configs(key)
-    except Exception:
-        return list(default)
-    if value is None:
-        return list(default)
-    if isinstance(value, (list, tuple, set)):
-        result = [str(item).strip() for item in value if str(item).strip()]
-        return result or list(default)
-    text = str(value).strip()
-    return [text] if text else list(default)
-
 
 def _as_path_list(value) -> list[str]:
     """Normalise a config value into a list of folder paths."""
@@ -132,21 +98,6 @@ def _repo_data_dir() -> str:
     return out_dir
 
 
-def _repo_path(path: str) -> str:
-    """Resolve a config path against the repository root."""
-    path = str(path or "").strip()
-    if not path or os.path.isabs(path):
-        return path
-    repo_root = getattr(common, "root_dir", None) or os.path.dirname(os.path.abspath(__file__))
-    return os.path.abspath(os.path.join(str(repo_root), path))
-
-
-def _frame_count_base(configured_value: int) -> int:
-    """Validate the explicit detector CSV frame-numbering convention."""
-    value = int(configured_value)
-    if value not in {0, 1}:
-        raise ValueError("detector_frame_count_base must be either 0 or 1")
-    return value
 
 
 def _parse_videos_cell(value) -> list[str]:
@@ -617,7 +568,7 @@ def _append_typed_output(df: pl.DataFrame, path: str, expected: pl.DataFrame) ->
 
 
 def main() -> None:
-    """Run mapping-driven cyclist crossing detection."""
+    """Generate confirmed cyclist crossings and convoy sequence tables."""
     logger.info("Cyclist crossing analysis started.")
 
     mapping_path = common.get_configs("mapping")
@@ -641,9 +592,6 @@ def main() -> None:
     min_confidence = _cfg_float("min_confidence", 0.0)
     boundary_left = _cfg_float("boundary_left", 0.40)
     boundary_right = _cfg_float("boundary_right", 0.60)
-    detector_frame_count_base = _frame_count_base(
-        _cfg_int("detector_frame_count_base", 1)
-    )
     sequence_config = SequenceConfig(
         min_cyclists=_cfg_int("successive_crossing_min_cyclists", 2),
         max_headway_seconds=_cfg_float("successive_crossing_max_headway_seconds", 3.0),
@@ -674,205 +622,17 @@ def main() -> None:
         post_motion_enabled=False,
     )
     candidate_sequence_config.validate()
-    convoy_context_enabled = _cfg_bool("convoy_context_enabled", True)
-    convoy_snippets_enabled = _cfg_bool("convoy_snippets_enabled", False)
-    convoy_video_stage_enabled = convoy_context_enabled or convoy_snippets_enabled
-    try:
-        configured_video_roots = common.get_configs("videos")
-    except Exception:
-        configured_video_roots = None
-    video_roots = [
-        _repo_path(path)
-        for path in (_as_path_list(configured_video_roots) or ["videos"])
-    ]
-    default_model_paths = [
-        "traffic-light-detection/model_weights/traffic_lights_yolov8x.pt",
-        "traffic-light-detection/model_weights/traffic_lights_split_yolov8.pt",
-    ]
-    context_config = ConvoyContextConfig(
-        enable_traffic_light=(
-            convoy_context_enabled
-            and _cfg_bool("convoy_context_traffic_light_enabled", True)
-        ),
-        enable_ego_motion=(
-            convoy_context_enabled
-            and _cfg_bool("convoy_context_ego_motion_enabled", True)
-        ),
-        enable_snippets=convoy_snippets_enabled,
-        download_missing_videos=_cfg_bool(
-            "convoy_context_download_missing_videos",
-            True,
-        ),
-        video_roots=tuple(video_roots),
-        snippet_output_dir=_repo_path(
-            _cfg_string(
-                "convoy_snippet_output_dir",
-                "data/cyclist_crossing_sequence_snippets",
-            )
-        ),
-        snippet_before_seconds=_cfg_float(
-            "convoy_snippet_before_seconds",
-            5.0,
-        ),
-        snippet_after_seconds=_cfg_float(
-            "convoy_snippet_after_seconds",
-            5.0,
-        ),
-        snippet_require_confident_traffic_light=_cfg_bool(
-            "convoy_snippet_require_confident_traffic_light",
-            True,
-        ),
-        snippet_min_traffic_light_detections=_cfg_int(
-            "convoy_snippet_min_traffic_light_detections",
-            3,
-        ),
-        traffic_light_model_paths=tuple(
-            _repo_path(path)
-            for path in _cfg_string_list(
-                "convoy_context_traffic_light_model_paths",
-                default_model_paths,
-            )
-        ),
-        traffic_light_confidence=_cfg_float(
-            "convoy_context_traffic_light_confidence",
-            0.25,
-        ),
-        traffic_light_window_before_seconds=_cfg_float(
-            "convoy_context_traffic_light_window_before_seconds",
-            1.0,
-        ),
-        traffic_light_window_after_seconds=_cfg_float(
-            "convoy_context_traffic_light_window_after_seconds",
-            1.0,
-        ),
-        traffic_light_sample_period_seconds=_cfg_float(
-            "convoy_context_traffic_light_sample_period_seconds",
-            1.0 / 6.0,
-        ),
-        traffic_light_min_state_confidence=_cfg_float(
-            "convoy_context_traffic_light_min_state_confidence",
-            0.70,
-        ),
-        traffic_light_min_relevance_score=_cfg_float(
-            "convoy_context_traffic_light_min_relevance_score",
-            0.38,
-        ),
-        traffic_light_min_relevance_margin=_cfg_float(
-            "convoy_context_traffic_light_min_relevance_margin",
-            0.08,
-        ),
-        traffic_light_upper_y_ratio=_cfg_float(
-            "convoy_context_traffic_light_upper_y_ratio",
-            0.70,
-        ),
-        traffic_light_min_box_area_ratio=_cfg_float(
-            "convoy_context_traffic_light_min_box_area_ratio",
-            0.0,
-        ),
-        traffic_light_image_size=_cfg_int(
-            "convoy_context_traffic_light_image_size",
-            1280,
-        ),
-        traffic_light_selection_mode=_cfg_string(
-            "convoy_context_traffic_light_selection_mode",
-            "car_approach",
-        ),
-        traffic_light_lane_estimation_enabled=_cfg_bool(
-            "convoy_context_traffic_light_lane_estimation_enabled",
-            True,
-        ),
-        traffic_light_lane_estimation_max_frames=_cfg_int(
-            "convoy_context_traffic_light_lane_estimation_max_frames",
-            12,
-        ),
-        traffic_light_lane_estimation_resize_width=_cfg_int(
-            "convoy_context_traffic_light_lane_estimation_resize_width",
-            960,
-        ),
-        traffic_light_lane_alignment_sigma=_cfg_float(
-            "convoy_context_traffic_light_lane_alignment_sigma",
-            0.24,
-        ),
-        traffic_light_unknown_signal_type_score=_cfg_float(
-            "convoy_context_traffic_light_unknown_signal_type_score",
-            0.55,
-        ),
-        traffic_light_retry_enabled=_cfg_bool(
-            "convoy_context_traffic_light_retry_enabled",
-            True,
-        ),
-        traffic_light_retry_confidence=_cfg_float(
-            "convoy_context_traffic_light_retry_confidence",
-            0.08,
-        ),
-        traffic_light_retry_image_size=_cfg_int(
-            "convoy_context_traffic_light_retry_image_size",
-            1920,
-        ),
-        traffic_light_retry_tile_count=_cfg_int(
-            "convoy_context_traffic_light_retry_tile_count",
-            3,
-        ),
-        traffic_light_retry_tile_overlap=_cfg_float(
-            "convoy_context_traffic_light_retry_tile_overlap",
-            0.20,
-        ),
-        traffic_light_selection_after_crossing_seconds=_cfg_float(
-            "convoy_context_traffic_light_selection_after_crossing_seconds",
-            0.25,
-        ),
-        ego_lookahead_seconds=_cfg_float(
-            "convoy_context_ego_lookahead_seconds",
-            5.0,
-        ),
-        ego_sample_period_seconds=_cfg_float(
-            "convoy_context_ego_sample_period_seconds",
-            8.0 / 30.0,
-        ),
-        ego_max_frames=_cfg_int("convoy_context_ego_max_frames", 24),
-        min_ego_confidence_for_tl_relevance=_cfg_float(
-            "convoy_context_min_ego_confidence_for_tl_relevance",
-            0.25,
-        ),
-    )
-    context_annotator: Optional[ConvoyContextAnnotator] = None
-    if convoy_video_stage_enabled:
-        try:
-            context_config.validate()
-            source_video_provider = build_source_video_provider(
-                video_roots,
-                download_enabled=context_config.download_missing_videos,
-                logger=logger,
-            )
-            context_annotator = ConvoyContextAnnotator(
-                context_config,
-                video_resolver=source_video_provider.find_local,
-                video_downloader=source_video_provider.download,
-            )
-        except Exception as exc:
-            convoy_context_enabled = False
-            convoy_snippets_enabled = False
-            convoy_video_stage_enabled = False
-            logger.warning(
-                "Convoy video-stage configuration is invalid; canonical crossing "
-                f"and convoy stages will continue without context or snippets: {exc}"
-            )
-
     data_dir = _repo_data_dir()
     output_path = os.path.join(data_dir, OUTPUT_FILE_NAME)
     sequence_output_path = os.path.join(data_dir, SEQUENCE_OUTPUT_FILE_NAME)
     sequence_members_path = os.path.join(data_dir, SEQUENCE_MEMBERS_FILE_NAME)
     convoy_candidate_path = os.path.join(data_dir, CONVOY_CANDIDATE_FILE_NAME)
     convoy_candidate_members_path = os.path.join(data_dir, CONVOY_CANDIDATE_MEMBERS_FILE_NAME)
-    convoy_context_path = os.path.join(data_dir, CONVOY_CONTEXT_FILE_NAME)
-    convoy_member_context_path = os.path.join(data_dir, CONVOY_MEMBER_CONTEXT_FILE_NAME)
     _initialise_dynamic_output(output_path)
     empty_sequence_summary().write_csv(sequence_output_path)
     empty_sequence_members().write_csv(sequence_members_path)
     empty_sequence_summary().write_csv(convoy_candidate_path)
     empty_sequence_members().write_csv(convoy_candidate_members_path)
-    empty_sequence_context().write_csv(convoy_context_path)
-    empty_member_context().write_csv(convoy_member_context_path)
     logger.info(f"Dynamic output CSV initialised at: {output_path}")
     logger.info(
         "Successive-crossing stage configured with "
@@ -880,9 +640,7 @@ def main() -> None:
         f"max_headway={sequence_config.max_headway_seconds:.2f}s, "
         f"same_direction_only={sequence_config.same_direction_only}, "
         f"post_motion={sequence_config.post_motion_enabled}, "
-        f"convoy_prefilter_enabled={convoy_prefilter_enabled}, "
-        f"convoy_context_enabled={convoy_context_enabled}, "
-        f"convoy_snippets_enabled={convoy_snippets_enabled}."
+        f"convoy_prefilter_enabled={convoy_prefilter_enabled}."
     )
 
     processed_segments = 0
@@ -891,9 +649,6 @@ def main() -> None:
     candidate_convoy_count = 0
     confirmed_convoy_count = 0
     confirmed_convoy_member_count = 0
-    contextualised_convoy_count = 0
-    contextualised_member_count = 0
-    snippet_status_counts: dict[str, int] = {}
 
     segments = list(_iter_mapping_segments(df_mapping))
 
@@ -1111,50 +866,10 @@ def main() -> None:
                 confirmed_convoy_count += sequence_summary.height
                 confirmed_convoy_member_count += sequence_members.height
 
-                if context_annotator is not None and sequence_summary.height > 0:
-                    try:
-                        logger.info(
-                            f"{csv_info['file']}: annotating traffic-light and "
-                            f"post-convoy ego context for {sequence_summary.height} convoy(s)."
-                        )
-                        sequence_context, member_context = context_annotator.annotate(
-                            sequence_summary,
-                            sequence_members,
-                            segment_start_seconds=int(segment["segment_start_seconds"]),
-                            csv_frame_base=detector_frame_count_base,
-                        )
-                        _append_typed_output(
-                            sequence_context,
-                            convoy_context_path,
-                            empty_sequence_context(),
-                        )
-                        _append_typed_output(
-                            member_context,
-                            convoy_member_context_path,
-                            empty_member_context(),
-                        )
-                        contextualised_convoy_count += sequence_context.height
-                        contextualised_member_count += member_context.height
-                        if "snippet_status" in sequence_context.columns:
-                            for status in sequence_context.get_column(
-                                "snippet_status"
-                            ).to_list():
-                                key = str(status or "unknown")
-                                snippet_status_counts[key] = (
-                                    snippet_status_counts.get(key, 0) + 1
-                                )
-                        logger.info(
-                            f"{csv_info['file']}: convoy context rows="
-                            f"{sequence_context.height}, member context rows="
-                            f"{member_context.height}"
-                        )
-                    except Exception as exc:
-                        logger.warning(
-                            f"{csv_info['file']}: convoy context stage failed; "
-                            f"confirmed convoy outputs were preserved: {exc}"
-                        )
             except Exception as exc:
-                logger.warning(f"{csv_info['file']}: confirmed-convoy stage failed: {exc}")
+                logger.warning(
+                    f"{csv_info['file']}: confirmed-convoy stage failed: {exc}"
+                )
 
     logger.info(f"Processed detector segments: {processed_segments}")
     logger.info(f"Mapping segments without detector CSV: {missing_segments}")
@@ -1164,24 +879,11 @@ def main() -> None:
         f"Confirmed cyclist convoys: {confirmed_convoy_count} "
         f"({confirmed_convoy_member_count} cyclist memberships)."
     )
-    logger.info(
-        f"Convoy context rows: {contextualised_convoy_count} "
-        f"({contextualised_member_count} member context rows)."
-    )
     logger.info(f"Single combined output written to: {output_path}")
     logger.info(f"Candidate convoy summaries written to: {convoy_candidate_path}")
     logger.info(f"Candidate convoy members written to: {convoy_candidate_members_path}")
     logger.info(f"Successive sequence summaries written to: {sequence_output_path}")
     logger.info(f"Successive sequence members written to: {sequence_members_path}")
-    logger.info(f"Convoy sequence context written to: {convoy_context_path}")
-    logger.info(f"Convoy member context written to: {convoy_member_context_path}")
-    if convoy_snippets_enabled:
-        formatted_statuses = ", ".join(
-            f"{key}={snippet_status_counts[key]}"
-            for key in sorted(snippet_status_counts)
-        ) or "none"
-        logger.info(f"Convoy snippet statuses: {formatted_statuses}")
-        logger.info(f"Convoy snippet directory: {context_config.snippet_output_dir}")
 
 
 if __name__ == "__main__":
