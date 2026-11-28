@@ -1,0 +1,353 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cyclist following review</title>
+<style>
+:root {
+  --bg: #f6f7f9; --card: #fff; --ink: #1c1f24; --muted: #646b75; --line: #dde1e6;
+  --accent: #1d4ed8; --accent-soft: #e6edff; --ok: #15803d; --warn: #b45309; --bad: #b91c1c;
+  --leader: #dc2626; --follower: #2563eb;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #14161a; --card: #1d2026; --ink: #e8eaed; --muted: #9aa1ab; --line: #333842;
+    --accent: #7aa2ff; --accent-soft: #24304d; --ok: #4ade80; --warn: #fbbf24; --bad: #f87171;
+    --leader: #f87171; --follower: #60a5fa;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 16px; background: var(--card); border-bottom: 1px solid var(--line); }
+header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+header .who { margin-left: auto; color: var(--muted); font-size: 14px; }
+a, .link { color: var(--accent); cursor: pointer; background: none; border: 0; font: inherit; padding: 0; text-decoration: underline; }
+main { max-width: 1200px; margin: 0 auto; padding: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
+.hidden { display: none !important; }
+
+/* reviewer picker */
+#pick { max-width: 560px; margin: 40px auto; text-align: center; }
+#pick p { color: var(--muted); }
+.pickbtns { display: flex; gap: 12px; justify-content: center; margin-top: 18px; flex-wrap: wrap; }
+.big { font-size: 17px; padding: 14px 26px; border-radius: 10px; border: 1px solid var(--accent); background: var(--accent-soft); color: var(--ink); cursor: pointer; min-width: 170px; }
+.big:hover { background: var(--accent); color: #fff; }
+
+/* review layout */
+#review { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 860px) { #review { grid-template-columns: 1fr; } }
+.progress { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.bar { flex: 1 1 200px; height: 10px; background: var(--line); border-radius: 5px; overflow: hidden; position: relative; }
+.bar > div { height: 100%; background: var(--accent); width: 0; transition: width .2s; }
+.progress .count { font-weight: 600; white-space: nowrap; }
+.progress .answered { color: var(--muted); white-space: nowrap; }
+.progress select { font: inherit; padding: 4px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--ink); max-width: 210px; }
+
+video { width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 8px; display: block; }
+.vidbar { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
+.vidbar .place { font-size: 17px; font-weight: 600; margin-right: auto; }
+.small { font-size: 13px; padding: 5px 10px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; }
+.small.on { border-color: var(--accent); background: var(--accent-soft); }
+.legend { margin-top: 8px; color: var(--muted); font-size: 13px; }
+.sw { display: inline-block; width: 11px; height: 11px; border: 2px solid; border-radius: 2px; vertical-align: -1px; margin-right: 3px; }
+
+fieldset { border: 0; padding: 0; margin: 0; }
+legend { font-weight: 600; margin-bottom: 8px; padding: 0; }
+.choice { display: flex; gap: 10px; align-items: flex-start; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; cursor: pointer; }
+.choice:hover { border-color: var(--accent); }
+.choice input { margin-top: 3px; accent-color: var(--accent); }
+.choice.sel { border-color: var(--accent); background: var(--accent-soft); }
+.choice .name { font-weight: 600; }
+.choice .hint { display: block; color: var(--muted); font-size: 13px; }
+.choice kbd { margin-left: auto; color: var(--muted); font: 12px ui-monospace, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; align-self: center; }
+textarea { width: 100%; min-height: 64px; font: inherit; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); resize: vertical; }
+label.cl { display: block; font-weight: 600; margin: 12px 0 6px; }
+label.cl span { font-weight: 400; color: var(--muted); }
+.nav { display: flex; gap: 10px; margin-top: 14px; align-items: center; flex-wrap: wrap; }
+.nav button.main { font-size: 15px; padding: 9px 18px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
+.nav button.sec { font-size: 15px; padding: 9px 18px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; }
+.nav button:disabled { opacity: .45; cursor: default; }
+#status { font-size: 13px; color: var(--muted); min-height: 1.4em; margin-top: 8px; }
+#status.ok { color: var(--ok); } #status.warn { color: var(--warn); } #status.bad { color: var(--bad); font-weight: 600; }
+
+/* help matrix */
+.help { margin-top: 16px; font-size: 13px; }
+.help h2 { font-size: 14px; margin: 0 0 6px; }
+.help p { margin: 4px 0; color: var(--muted); }
+.matrix { border-collapse: collapse; width: 100%; margin: 6px 0; }
+.matrix th, .matrix td { border: 1px solid var(--line); padding: 5px 7px; text-align: left; vertical-align: top; }
+.matrix thead th { background: var(--bg); font-weight: 600; }
+.matrix tbody th { background: var(--bg); font-weight: 600; width: 34%; }
+.matrix td { font-family: ui-monospace, monospace; font-size: 12.5px; }
+.done { grid-column: 1 / -1; border-color: var(--ok); color: var(--ok); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Cyclist following: ground-truth review</h1>
+  <div class="who" id="who"></div>
+</header>
+<main>
+  <section id="pick" class="card hidden">
+    <h2>Who are you?</h2>
+    <p>Two reviewers each watch all clips on their own. Pick your number; you only see your own answers, and every
+      answer is saved at once, so you can stop and come back later on any device.</p>
+    <div class="pickbtns">
+      <button class="big" data-r="1">Reviewer 1</button>
+      <button class="big" data-r="2">Reviewer 2</button>
+    </div>
+  </section>
+
+  <section id="review" class="hidden">
+    <div class="progress card">
+      <span class="count" id="count"></span>
+      <div class="bar" title="answered"><div id="barfill"></div></div>
+      <span class="answered" id="answered"></span>
+      <select id="jump" aria-label="Go to clip"></select>
+      <button class="small" id="nextopen">Next unanswered</button>
+    </div>
+    <div id="alldone" class="card done hidden">All clips are answered. Thank you! You can still go back and change any answer.</div>
+
+    <div class="card">
+      <video id="video" muted loop playsinline controls autoplay preload="auto"></video>
+      <div class="vidbar">
+        <span class="place" id="place"></span>
+        <button class="small" id="replay" title="Play from the start">↺ Replay</button>
+        <button class="small" data-rate="0.5">0.5×</button>
+        <button class="small on" data-rate="1">1×</button>
+      </div>
+      <div class="legend"><span class="sw" style="border-color:var(--leader)"></span>Leader (red box, crosses first)
+        &nbsp; <span class="sw" style="border-color:var(--follower)"></span>Follower (blue box, crosses after)</div>
+    </div>
+
+    <div class="card">
+      <form id="form" onsubmit="return false">
+        <fieldset>
+          <legend>Which cell of the matrix fits the Leader and the Follower? <span style="color:var(--bad)">*</span></legend>
+          <div id="choices"></div>
+        </fieldset>
+        <label class="cl" for="comment">Comment <span>(optional, e.g. why, or "unsure")</span></label>
+        <textarea id="comment" maxlength="2000"></textarea>
+        <div class="nav">
+          <button type="button" class="sec" id="prev">← Previous</button>
+          <button type="button" class="main" id="next">Next →</button>
+        </div>
+        <div id="status" aria-live="polite"></div>
+      </form>
+
+      <div class="help">
+        <h2>The matrix</h2>
+        <p>Does the Follower take the Leader's traffic behaviour into consideration (goes when the Leader goes,
+          through the same gap, waits while the Leader waits)? Do they appear to know each other (talk, ride side by
+          side, arrive and leave together, an adult with a child)?</p>
+        <table class="matrix">
+          <thead><tr><th></th><th>Know each other</th><th>Do not know each other</th></tr></thead>
+          <tbody>
+            <tr><th>Follower considers the Leader</th><td>riding as a unit</td><td>cyclist following</td></tr>
+            <tr><th>Follower decides on their own</th><td>independently cautious friends</td><td>incidental co-presence</td></tr>
+          </tbody>
+        </table>
+        <p><b>none</b> = a box is not on a cyclist (parked bike, pedestrian, car) or they don't cross one after the other.</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script>
+const HINTS = {
+  'cyclist following': 'considers the Leader · do not know each other',
+  'riding as a unit': 'considers the Leader · know each other',
+  'independently cautious friends': 'decides on their own · know each other',
+  'incidental co-presence': 'decides on their own · do not know each other',
+  'none': 'a box is not on a cyclist, or they do not cross one after the other',
+};
+const $ = id => document.getElementById(id);
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
+  del(k) { try { localStorage.removeItem(k); } catch (e) {} },
+};
+let clips = [], choices = [], answers = {}, reviewer = null, idx = 0, rate = 1;
+let commentTimer = null, lastSentComment = null;
+
+// answers that could not be sent (login ended, network): kept in the browser and sent again later
+function pendingKey() { return 'cycling-review-pending-' + reviewer; }
+function pending() { try { return JSON.parse(store.get(pendingKey()) || '{}'); } catch (e) { return {}; } }
+function setPending(p) { Object.keys(p).length ? store.set(pendingKey(), JSON.stringify(p)) : store.del(pendingKey()); }
+
+function status(text, cls) { const s = $('status'); s.textContent = text; s.className = cls || ''; }
+
+async function send(clip, fields) {
+  const body = Object.assign({ reviewer, clip }, fields);
+  try {
+    const r = await fetch('api/answer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (r.status === 401) throw { login: true };
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    answers[clip] = d.saved;
+    const p = pending(); if (p[clip]) { delete p[clip]; setPending(p); }
+    if (clips[idx] && clips[idx].clip === clip) status('Saved ✓ ' + d.saved.time.slice(11, 16), 'ok');
+    return true;
+  } catch (e) {
+    const p = pending(); p[clip] = Object.assign(p[clip] || {}, fields); setPending(p);
+    answers[clip] = Object.assign({}, answers[clip] || {}, fields);
+    if (e && e.login) status('Not saved yet: your login ended after 10 minutes without activity. Reload the page and log in; this answer is kept and sent then.', 'bad');
+    else status('Not saved yet (no connection to the server). It is kept in this browser and sent again on your next answer or reload.', 'bad');
+    return false;
+  }
+}
+
+async function flushPending() {
+  const p = pending();
+  for (const clip of Object.keys(p)) { if (!(await send(clip, p[clip]))) return false; }
+  return true;
+}
+
+function answeredCount() { return clips.filter(c => answers[c.clip] && answers[c.clip].choice).length; }
+function firstOpen(from) {
+  for (let k = 0; k < clips.length; k++) {
+    const j = (from + k) % clips.length;
+    if (!(answers[clips[j].clip] && answers[clips[j].clip].choice)) return j;
+  }
+  return -1;
+}
+
+function buildChoices() {
+  $('choices').innerHTML = '';
+  choices.forEach((c, k) => {
+    const lab = document.createElement('label');
+    lab.className = 'choice';
+    lab.innerHTML = `<input type="radio" name="choice" value="${c}"><span><span class="name">${c}</span><span class="hint">${HINTS[c] || ''}</span></span><kbd>${k + 1}</kbd>`;
+    lab.querySelector('input').addEventListener('change', () => choose(c));
+    $('choices').appendChild(lab);
+  });
+}
+
+function choose(c) {
+  const clip = clips[idx].clip;
+  document.querySelectorAll('.choice').forEach(l => l.classList.toggle('sel', l.querySelector('input').value === c));
+  document.querySelectorAll('.choice input').forEach(i => { i.checked = i.value === c; });
+  status('Saving…', 'warn');
+  const fields = { choice: c };
+  const com = $('comment').value;
+  if (com !== ((answers[clip] || {}).comment || '')) { fields.comment = com; lastSentComment = com; }
+  send(clip, fields).then(updateProgress);
+}
+
+function saveComment() {
+  clearTimeout(commentTimer); commentTimer = null;
+  const clip = clips[idx].clip, com = $('comment').value;
+  if (com === ((answers[clip] || {}).comment || '') || com === lastSentComment) return Promise.resolve(true);
+  lastSentComment = com;
+  status('Saving…', 'warn');
+  return send(clip, { comment: com });
+}
+
+function updateProgress() {
+  const n = answeredCount();
+  $('count').textContent = `Clip ${idx + 1} of ${clips.length}`;
+  $('answered').textContent = `${n} answered`;
+  $('barfill').style.width = (100 * n / clips.length) + '%';
+  $('alldone').classList.toggle('hidden', n < clips.length);
+  $('nextopen').disabled = n >= clips.length;
+  const sel = $('jump');
+  [...sel.options].forEach((o, k) => {
+    const a = answers[clips[k].clip];
+    o.textContent = `${a && a.choice ? '✓' : '·'} ${k + 1}: ${clips[k].city}`;
+  });
+  sel.value = String(idx);
+}
+
+function show(k) {
+  if (commentTimer) saveComment();
+  idx = Math.max(0, Math.min(clips.length - 1, k));
+  const c = clips[idx], a = answers[c.clip] || {};
+  history.replaceState(null, '', `#r${reviewer}-${idx + 1}`);
+  const v = $('video');
+  v.src = 'videos/' + encodeURIComponent(c.clip);
+  v.playbackRate = rate;
+  v.play().catch(() => {});
+  $('place').textContent = [c.city, c.country].filter(Boolean).join(', ');
+  document.querySelectorAll('.choice').forEach(l => {
+    const on = l.querySelector('input').value === a.choice;
+    l.classList.toggle('sel', on); l.querySelector('input').checked = on;
+  });
+  $('comment').value = a.comment || '';
+  lastSentComment = null;
+  $('prev').disabled = idx === 0;
+  $('next').textContent = idx === clips.length - 1 ? 'Finish' : 'Next →';
+  status(a.time ? 'Saved ✓ ' + a.time.slice(0, 16) : '', a.time ? 'ok' : '');
+  if (pending()[c.clip]) status('Not saved yet: kept in this browser, sent with your next answer or on reload.', 'bad');
+  updateProgress();
+  window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
+}
+
+async function next() {
+  const c = clips[idx];
+  if (!(answers[c.clip] && answers[c.clip].choice)) { status('Pick one answer first (the comment is optional).', 'bad'); return; }
+  await saveComment();
+  if (idx < clips.length - 1) show(idx + 1);
+  else { const j = firstOpen(0); if (j >= 0) { show(j); status('Clip ' + (j + 1) + ' has no answer yet.', 'warn'); } else updateProgress(); }
+}
+
+async function start(r) {
+  reviewer = r; store.set('cycling-review-reviewer', r);
+  $('pick').classList.add('hidden');
+  $('who').innerHTML = `Reviewer ${r} · <button class="link" id="switch">not you?</button>`;
+  $('switch').onclick = () => {
+    if (!confirm('Switch to the other reviewer? Only do this if you are not reviewer ' + reviewer + '.')) return;
+    store.del('cycling-review-reviewer'); location.hash = ''; location.reload();
+  };
+  const ra = await fetch('api/answers/' + r);
+  answers = ra.ok ? await ra.json() : {};
+  const sel = $('jump'); sel.innerHTML = '';
+  clips.forEach((c, k) => { const o = document.createElement('option'); o.value = k; sel.appendChild(o); });
+  $('review').classList.remove('hidden');
+  const m = location.hash.match(/^#r(\d)-(\d+)$/);
+  let k = m && m[1] === r ? parseInt(m[2], 10) - 1 : firstOpen(0);
+  show(k < 0 ? 0 : k);
+  if (Object.keys(pending()).length) flushPending().then(updateProgress);
+}
+
+async function init() {
+  const d = await (await fetch('api/clips')).json();
+  clips = d.clips; choices = d.choices;
+  buildChoices();
+  document.querySelectorAll('#pick .big').forEach(b => b.onclick = () => start(b.dataset.r));
+  $('prev').onclick = () => show(idx - 1);
+  $('next').onclick = next;
+  $('nextopen').onclick = () => { const j = firstOpen(idx + 1); if (j >= 0) show(j); };
+  $('jump').onchange = e => show(parseInt(e.target.value, 10));
+  $('replay').onclick = () => { const v = $('video'); v.currentTime = 0; v.play().catch(() => {}); };
+  document.querySelectorAll('[data-rate]').forEach(b => b.onclick = () => {
+    rate = parseFloat(b.dataset.rate); $('video').playbackRate = rate;
+    document.querySelectorAll('[data-rate]').forEach(x => x.classList.toggle('on', x === b));
+  });
+  $('comment').addEventListener('input', () => { clearTimeout(commentTimer); commentTimer = setTimeout(saveComment, 800); });
+  $('comment').addEventListener('blur', () => { if (commentTimer) saveComment(); });
+  document.addEventListener('keydown', e => {
+    if (!reviewer || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT' || e.metaKey || e.ctrlKey || e.altKey) return;
+    const n = parseInt(e.key, 10);
+    if (n >= 1 && n <= choices.length) { choose(choices[n - 1]); e.preventDefault(); }
+    else if (e.key === 'ArrowRight') { next(); e.preventDefault(); }
+    else if (e.key === 'ArrowLeft') { show(idx - 1); e.preventDefault(); }
+  });
+  window.addEventListener('beforeunload', () => {
+    if (!commentTimer) return;
+    const clip = clips[idx].clip;
+    const blob = new Blob([JSON.stringify({ reviewer, clip, comment: $('comment').value })], { type: 'application/json' });
+    navigator.sendBeacon && navigator.sendBeacon('api/answer', blob);
+  });
+  window.addEventListener('hashchange', () => {
+    const h = location.hash.match(/^#r(\d)-(\d+)$/);
+    if (reviewer && h && h[1] === reviewer && parseInt(h[2], 10) - 1 !== idx) show(parseInt(h[2], 10) - 1);
+  });
+  const m = location.hash.match(/^#r(\d)-/);
+  const r = store.get('cycling-review-reviewer') || (m && m[1]);
+  if (r === '1' || r === '2') start(r); else $('pick').classList.remove('hidden');
+}
+init();
+</script>
+</body>
+</html>
