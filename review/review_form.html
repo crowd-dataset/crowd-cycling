@@ -60,6 +60,10 @@ legend { font-weight: 600; margin-bottom: 8px; padding: 0; }
 .choice.sel { border-color: var(--accent); background: var(--accent-soft); }
 .choice .name { font-weight: 600; }
 .choice .hint { display: block; color: var(--muted); font-size: 13px; }
+.q { margin-bottom: 14px; }
+.q .hint { display: block; color: var(--muted); font-size: 13px; font-weight: 400; margin-top: 2px; }
+.yn { display: flex; gap: 8px; }
+.yn .choice { flex: 1; justify-content: center; margin-bottom: 0; font-weight: 600; }
 .choice kbd { margin-left: auto; color: var(--muted); font: 12px ui-monospace, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; align-self: center; }
 textarea { width: 100%; min-height: 64px; font: inherit; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); resize: vertical; }
 label.cl { display: block; font-weight: 600; margin: 12px 0 6px; }
@@ -123,11 +127,9 @@ label.cl span { font-weight: 400; color: var(--muted); }
 
     <div class="card">
       <form id="form" onsubmit="return false">
-        <fieldset>
-          <legend>Which cell of the matrix fits the Leader and the Follower? <span style="color:var(--bad)">*</span></legend>
-          <div id="choices"></div>
-        </fieldset>
-        <label class="cl" for="comment">Comment <span>(optional, e.g. why, or "unsure")</span></label>
+        <div id="questions"></div>
+        <label class="cl" for="comment">Comment <span>(optional, e.g. why, "unsure", or that a box is not on a
+          cyclist)</span></label>
         <textarea id="comment" maxlength="2000"></textarea>
         <div class="nav">
           <button type="button" class="sec" id="prev">← Previous</button>
@@ -136,31 +138,14 @@ label.cl span { font-weight: 400; color: var(--muted); }
         <div id="status" aria-live="polite"></div>
       </form>
 
-      <div class="help">
-        <h2>The matrix</h2>
-        <p>Does the Follower take the Leader's traffic behaviour into consideration (goes when the Leader goes,
-          through the same gap, waits while the Leader waits)? Do they appear to know each other (talk, ride side by
-          side, arrive and leave together, an adult with a child)?</p>
-        <table class="matrix">
-          <thead><tr><th></th><th>Know each other</th><th>Do not know each other</th></tr></thead>
-          <tbody>
-            <tr><th>Follower considers the Leader</th><td>riding as a unit</td><td>cyclist following</td></tr>
-            <tr><th>Follower decides on their own</th><td>independently cautious friends</td><td>incidental co-presence</td></tr>
-          </tbody>
-        </table>
-        <p><b>none</b> = a box is not on a cyclist (parked bike, pedestrian, car) or they don't cross one after the other.</p>
-      </div>
     </div>
   </section>
 </main>
 
 <script>
 const HINTS = {
-  'cyclist following': 'considers the Leader · do not know each other',
-  'riding as a unit': 'considers the Leader · know each other',
-  'independently cautious friends': 'decides on their own · know each other',
-  'incidental co-presence': 'decides on their own · do not know each other',
-  'none': 'a box is not on a cyclist, or they do not cross one after the other',
+  q1: 'For example: goes when the Leader goes, through the same gap in traffic, waits while the Leader waits.',
+  q2: 'For example: they talk, ride side by side, arrive and leave together, an adult with a child.',
 };
 const $ = id => document.getElementById(id);
 const store = {
@@ -168,7 +153,7 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
   del(k) { try { localStorage.removeItem(k); } catch (e) {} },
 };
-let clips = [], choices = [], answers = {}, reviewer = null, idx = 0, rate = 1;
+let clips = [], questions = {}, yesno = [], answers = {}, reviewer = null, idx = 0, rate = 1;
 let commentTimer = null, lastSentComment = null;
 
 // answers that could not be sent (login ended, network): kept in the browser and sent again later
@@ -204,32 +189,47 @@ async function flushPending() {
   return true;
 }
 
-function answeredCount() { return clips.filter(c => answers[c.clip] && answers[c.clip].choice).length; }
+function isDone(a) { return !!(a && a.q1 && a.q2); }
+function answeredCount() { return clips.filter(c => isDone(answers[c.clip])).length; }
 function firstOpen(from) {
   for (let k = 0; k < clips.length; k++) {
     const j = (from + k) % clips.length;
-    if (!(answers[clips[j].clip] && answers[clips[j].clip].choice)) return j;
+    if (!isDone(answers[clips[j].clip])) return j;
   }
   return -1;
 }
 
-function buildChoices() {
-  $('choices').innerHTML = '';
-  choices.forEach((c, k) => {
-    const lab = document.createElement('label');
-    lab.className = 'choice';
-    lab.innerHTML = `<input type="radio" name="choice" value="${c}"><span><span class="name">${c}</span><span class="hint">${HINTS[c] || ''}</span></span><kbd>${k + 1}</kbd>`;
-    lab.querySelector('input').addEventListener('change', () => choose(c));
-    $('choices').appendChild(lab);
+// keys: Q1 yes 1, no 2; Q2 yes 3, no 4
+function buildQuestions() {
+  $('questions').innerHTML = '';
+  let key = 1;
+  Object.keys(questions).forEach((q, n) => {
+    const fs = document.createElement('fieldset');
+    fs.className = 'q';
+    fs.innerHTML = `<legend>Q${n + 1}. ${questions[q]} <span style="color:var(--bad)">*</span><span class="hint">${HINTS[q] || ''}</span></legend><div class="yn"></div>`;
+    yesno.forEach(v => {
+      const lab = document.createElement('label');
+      lab.className = 'choice';
+      lab.innerHTML = `<input type="radio" name="${q}" value="${v}"><span class="name">${v[0].toUpperCase() + v.slice(1)}</span><kbd>${key++}</kbd>`;
+      lab.querySelector('input').addEventListener('change', () => choose(q, v));
+      fs.querySelector('.yn').appendChild(lab);
+    });
+    $('questions').appendChild(fs);
   });
 }
 
-function choose(c) {
+function mark(a) {
+  document.querySelectorAll('.choice input').forEach(i => {
+    const on = !!a && a[i.name] === i.value;
+    i.checked = on; i.parentElement.classList.toggle('sel', on);
+  });
+}
+
+function choose(q, v) {
   const clip = clips[idx].clip;
-  document.querySelectorAll('.choice').forEach(l => l.classList.toggle('sel', l.querySelector('input').value === c));
-  document.querySelectorAll('.choice input').forEach(i => { i.checked = i.value === c; });
+  mark(Object.assign({}, answers[clip] || {}, { [q]: v }));
   status('Saving…', 'warn');
-  const fields = { choice: c };
+  const fields = { [q]: v };
   const com = $('comment').value;
   if (com !== ((answers[clip] || {}).comment || '')) { fields.comment = com; lastSentComment = com; }
   send(clip, fields).then(updateProgress);
@@ -254,7 +254,7 @@ function updateProgress() {
   const sel = $('jump');
   [...sel.options].forEach((o, k) => {
     const a = answers[clips[k].clip];
-    o.textContent = `${a && a.choice ? '✓' : '·'} ${k + 1}: ${clips[k].city}`;
+    o.textContent = `${isDone(a) ? '✓' : '·'} ${k + 1}: ${clips[k].city}`;
   });
   sel.value = String(idx);
 }
@@ -269,10 +269,7 @@ function show(k) {
   v.playbackRate = rate;
   v.play().catch(() => {});
   $('place').textContent = [c.city, c.country].filter(Boolean).join(', ');
-  document.querySelectorAll('.choice').forEach(l => {
-    const on = l.querySelector('input').value === a.choice;
-    l.classList.toggle('sel', on); l.querySelector('input').checked = on;
-  });
+  mark(a);
   $('comment').value = a.comment || '';
   lastSentComment = null;
   $('prev').disabled = idx === 0;
@@ -285,7 +282,7 @@ function show(k) {
 
 async function next() {
   const c = clips[idx];
-  if (!(answers[c.clip] && answers[c.clip].choice)) { status('Pick one answer first (the comment is optional).', 'bad'); return; }
+  if (!isDone(answers[c.clip])) { status('Answer both questions first (the comment is optional).', 'bad'); return; }
   await saveComment();
   if (idx < clips.length - 1) show(idx + 1);
   else { const j = firstOpen(0); if (j >= 0) { show(j); status('Clip ' + (j + 1) + ' has no answer yet.', 'warn'); } else updateProgress(); }
@@ -312,8 +309,8 @@ async function start(r) {
 
 async function init() {
   const d = await (await fetch('api/clips')).json();
-  clips = d.clips; choices = d.choices;
-  buildChoices();
+  clips = d.clips; questions = d.questions; yesno = d.answers;
+  buildQuestions();
   document.querySelectorAll('#pick .big').forEach(b => b.onclick = () => start(b.dataset.r));
   $('prev').onclick = () => show(idx - 1);
   $('next').onclick = next;
@@ -329,7 +326,10 @@ async function init() {
   document.addEventListener('keydown', e => {
     if (!reviewer || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT' || e.metaKey || e.ctrlKey || e.altKey) return;
     const n = parseInt(e.key, 10);
-    if (n >= 1 && n <= choices.length) { choose(choices[n - 1]); e.preventDefault(); }
+    const qs = Object.keys(questions);
+    if (n >= 1 && n <= qs.length * yesno.length) {
+      choose(qs[Math.floor((n - 1) / yesno.length)], yesno[(n - 1) % yesno.length]); e.preventDefault();
+    }
     else if (e.key === 'ArrowRight') { next(); e.preventDefault(); }
     else if (e.key === 'ArrowLeft') { show(idx - 1); e.preventDefault(); }
   });

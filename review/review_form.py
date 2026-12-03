@@ -1,7 +1,10 @@
 """Web form for the crowd-cycling ground-truth review (Pavlo, 2026-11-28).
 
-Two reviewers each watch the 98 ground-truth clips and pick one cell of the 2x2 matrix (or none) per clip, with an
-optional comment. Each answer is saved here on the server as soon as it is given, so a reviewer can stop and come back
+Two reviewers each watch the 98 ground-truth clips and answer two yes/no questions per clip, with an optional comment
+(Alexandros, 2026-11-30): Q1 does the Follower appear to take the Leader's traffic behaviour into consideration?
+Q2 do the cyclists appear to know each other? The cell of the 2x2 matrix is derived from the two answers, only in the
+export (Q1 yes + Q2 no = cyclist following, yes + yes = riding as a unit, no + yes = independently cautious friends,
+no + no = incidental co-presence). Each answer is saved here on the server as soon as it is given, so a reviewer can stop and come back
 later. A reviewer only ever gets their own answers back; both are only in the export, which is served only on the
 direct address (TU/e network), never through the tunnel.
 
@@ -11,8 +14,8 @@ current answers) and answers_log.jsonl (every save, append only).
 
     python review/review_form.py            # http://0.0.0.0:8774 (REVIEW_PORT, REVIEW_HOST)
 
-Pages: /  the form;  /admin  progress of both reviewers and the export links;  /export.xlsx  the shared
-ground_truth.xlsx with both reviewers' answers filled in;  /export.csv  the same as CSV.
+Pages: /  the form;  /admin  progress of both reviewers and the export links;  /export.xlsx  both reviewers' answers
+and the derived matrix cell per clip;  /export.csv  the same as CSV.
 """
 import csv
 import io
@@ -33,8 +36,13 @@ XLSX = os.path.join(DATA, 'ground_truth.xlsx')
 VIDEOS = os.path.join(DATA, 'videos')
 LOG = os.path.join(DATA, 'answers_log.jsonl')
 REVIEWERS = ('1', '2')
-# the same words as the drop-down in ground_truth.xlsx
-CHOICES = ('cyclist following', 'riding as a unit', 'independently cautious friends', 'incidental co-presence', 'none')
+QUESTIONS = {
+    'q1': "Does the Follower appear to take the Leader's traffic behaviour into consideration?",
+    'q2': 'Do the cyclists appear to know each other?',
+}
+ANSWERS = ('yes', 'no')
+CELLS = {('yes', 'no'): 'cyclist following', ('yes', 'yes'): 'riding as a unit',
+         ('no', 'yes'): 'independently cautious friends', ('no', 'no'): 'incidental co-presence'}
 MAX_COMMENT = 2000
 
 lock = threading.Lock()
@@ -68,13 +76,21 @@ def load_answers(rev):
         return {}
 
 
-def save_answer(rev, clip, choice, comment):
+def cell(entry):
+    """The matrix cell of one answer, or '' while a question is unanswered."""
+    return CELLS.get((entry.get('q1'), entry.get('q2')), '')
+
+
+def complete(entry):
+    return bool(cell(entry))
+
+
+def save_answer(rev, clip, fields):
     with lock:
         ans = load_answers(rev)
         old = ans.get(clip, {})
-        entry = {'choice': choice if choice is not None else old.get('choice', ''),
-                 'comment': comment if comment is not None else old.get('comment', ''),
-                 'time': time.strftime('%Y-%m-%d %H:%M:%S')}
+        entry = {k: fields[k] if fields.get(k) is not None else old.get(k, '') for k in ('q1', 'q2', 'comment')}
+        entry['time'] = time.strftime('%Y-%m-%d %H:%M:%S')
         ans[clip] = entry
         tmp = answers_path(rev) + '.tmp'
         with open(tmp, 'w') as f:
@@ -85,23 +101,38 @@ def save_answer(rev, clip, choice, comment):
         return entry
 
 
+EXPORT_HEAD = ['clip', 'city', 'country'] + [f'reviewer_{r}_{k}' for r in REVIEWERS
+                                             for k in ('q1', 'q2', 'cell', 'comment')]
+
+
 def export_rows():
     a = {r: load_answers(r) for r in REVIEWERS}
     for c in CLIPS:
-        one, two = a['1'].get(c['clip'], {}), a['2'].get(c['clip'], {})
-        yield [c['clip'], c['city'], c['country'], one.get('choice', ''), one.get('comment', ''),
-               two.get('choice', ''), two.get('comment', '')]
+        row = [c['clip'], c['city'], c['country']]
+        for r in REVIEWERS:
+            e = a[r].get(c['clip'], {})
+            row += [e.get('q1', ''), e.get('q2', ''), cell(e), e.get('comment', '')]
+        yield row
 
 
 def export_xlsx():
-    wb = openpyxl.load_workbook(XLSX)  # the shared file itself, so its drop-down and layout stay
+    wb = openpyxl.Workbook()
     ws = wb.active
-    row_of = {str(ws.cell(i, 1).value): i for i in range(2, ws.max_row + 1)}
+    ws.title = 'Review'
+    ws.append(EXPORT_HEAD)
     for r in export_rows():
-        i = row_of.get(r[0])
-        if i:
-            for col, v in zip((4, 5, 6, 7), r[3:]):
-                ws.cell(i, col).value = v or None
+        ws.append([v or None for v in r])
+    for col, width in zip('ABCDEFGHIJK', (14, 16, 16, 8, 8, 30, 45, 8, 8, 30, 45)):
+        ws.column_dimensions[col].width = width
+    ws.freeze_panes = 'B2'
+    ws2 = wb.create_sheet('Questions')
+    ws2.append(['question', 'text'])
+    for k, v in QUESTIONS.items():
+        ws2.append([k, v])
+    ws2.append([])
+    ws2.append(['q1', 'q2', 'cell'])
+    for (q1, q2), name in CELLS.items():
+        ws2.append([q1, q2, name])
     out = io.BytesIO()
     wb.save(out)
     return out.getvalue()
@@ -110,7 +141,7 @@ def export_xlsx():
 def export_csv():
     out = io.StringIO()
     w = csv.writer(out)
-    w.writerow(['clip', 'city', 'country', 'reviewer_1', 'reviewer_1_comment', 'reviewer_2', 'reviewer_2_comment'])
+    w.writerow(EXPORT_HEAD)
     w.writerows(export_rows())
     return out.getvalue().encode('utf-8-sig')  # Excel opens it with the accents right
 
@@ -191,7 +222,7 @@ class Handler(BaseHTTPRequestHandler):
         if path.startswith('/videos/'):
             return self.send_video(path[len('/videos/'):])
         if path == '/api/clips':
-            return self.send_json({'clips': CLIPS, 'choices': CHOICES})
+            return self.send_json({'clips': CLIPS, 'questions': QUESTIONS, 'answers': ANSWERS})
         m = re.match(r'/api/answers/(\d)$', path)
         if m and m.group(1) in REVIEWERS:
             with lock:
@@ -223,23 +254,28 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_json({'error': 'too long'}, 413)
             d = json.loads(self.rfile.read(n))
             rev, clip = str(d.get('reviewer')), str(d.get('clip'))
-            choice, comment = d.get('choice'), d.get('comment')
             if rev not in REVIEWERS or clip not in CLIP_NAMES:
                 raise ValueError('reviewer or clip')
-            if choice is not None and choice not in CHOICES:
-                raise ValueError('choice')
-            if comment is not None:
-                comment = str(comment)[:MAX_COMMENT]
-        except (ValueError, json.JSONDecodeError) as e:
+            fields = {}
+            for q in QUESTIONS:
+                if d.get(q) is not None:
+                    if d[q] not in ANSWERS:
+                        raise ValueError(q)
+                    fields[q] = d[q]
+            if d.get('comment') is not None:
+                fields['comment'] = str(d['comment'])[:MAX_COMMENT]
+        except (ValueError, json.JSONDecodeError, AttributeError) as e:
             return self.send_json({'error': f'bad request: {e}'}, 400)
-        self.send_json({'ok': True, 'saved': save_answer(rev, clip, choice, comment)})
+        self.send_json({'ok': True, 'saved': save_answer(rev, clip, fields)})
 
     def admin_page(self):
         a = {r: load_answers(r) for r in REVIEWERS}
-        done = {r: sum(1 for c in CLIPS if a[r].get(c['clip'], {}).get('choice')) for r in REVIEWERS}
-        both = sum(1 for c in CLIPS if all(a[r].get(c['clip'], {}).get('choice') for r in REVIEWERS))
-        agree = sum(1 for c in CLIPS if a['1'].get(c['clip'], {}).get('choice')
-                    and a['1'].get(c['clip'], {}).get('choice') == a['2'].get(c['clip'], {}).get('choice'))
+        done = {r: sum(1 for c in CLIPS if complete(a[r].get(c['clip'], {}))) for r in REVIEWERS}
+        pairs = [(a['1'][c['clip']], a['2'][c['clip']]) for c in CLIPS
+                 if complete(a['1'].get(c['clip'], {})) and complete(a['2'].get(c['clip'], {}))]
+        both = len(pairs)
+        same = {k: sum(1 for x, y in pairs if x[k] == y[k]) for k in ('q1', 'q2')}
+        agree = sum(1 for x, y in pairs if cell(x) == cell(y))
         last = {r: max((v.get('time', '') for v in a[r].values()), default='-') for r in REVIEWERS}
         n = len(CLIPS)
         rows = ''.join(f'<tr><td>Reviewer {r}</td><td>{done[r]} of {n}</td><td>{last[r]}</td></tr>' for r in REVIEWERS)
@@ -249,8 +285,8 @@ class Handler(BaseHTTPRequestHandler):
 td,th{{padding:4px 12px 4px 0;text-align:left}}a{{color:#1d4ed8}}</style>
 <h1>Cyclist following: review progress</h1>
 <table><tr><th></th><th>answered</th><th>last answer</th></tr>{rows}</table>
-<p>Both answered: {both} of {n}; same answer: {agree} of {both}.</p>
-<p><a href="/export.xlsx">Download ground_truth.xlsx with both reviewers' answers</a> &middot;
+<p>Both answered: {both} of {n}; same Q1: {same['q1']}, same Q2: {same['q2']}, same matrix cell: {agree} (of {both}).</p>
+<p><a href="/export.xlsx">Download both reviewers' answers (xlsx, with the matrix cell)</a> &middot;
 <a href="/export.csv">CSV</a></p>
 <p style="color:#666">Only on the TU/e network (not through the tunnel). Do not show this page to a reviewer
 before both are done.</p>'''
