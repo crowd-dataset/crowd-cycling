@@ -1,0 +1,239 @@
+country,iso3,continent,segments,hours,day_hours,night_hours,videos,cities
+United States,USA,North America,24475,10102.57,8788.5,1314.07,19770,2053
+Australia,AUS,Oceania,4428,1521.9,1358.17,163.74,3497,209
+Russia,RUS,Europe,4086,1521.03,1265.73,255.31,3209,211
+United Kingdom,GBR,Europe,3056,1511.88,1346.09,165.79,2629,359
+Philippines,PHL,Asia,4356,1321.13,1058.78,262.35,3580,385
+Vietnam,VNM,Asia,3804,1175.61,838.53,337.09,3017,79
+Canada,CAN,North America,3362,1126.65,968.93,157.72,2917,231
+Indonesia,IDN,Asia,3486,1020.69,872.11,148.58,3133,176
+South Korea,KOR,Asia,1312,818.11,369.54,448.57,832,84
+France,FRA,Europe,2916,711.68,666.07,45.61,1832,363
+Germany,DEU,Europe,1699,643.6,599.51,44.09,1365,255
+China,CHN,Asia,1383,629.27,543.24,86.03,1162,140
+Japan,JPN,Asia,2035,604.52,491.87,112.66,1603,233
+Brazil,BRA,South America,1480,541.38,427.24,114.14,1203,130
+India,IND,Asia,2060,487.02,422.79,64.23,1512,297
+Ukraine,UKR,Europe,1785,480.27,448.76,31.51,1212,93
+Netherlands,NLD,Europe,1559,456.05,430.31,25.75,991,232
+Thailand,THA,Asia,948,375.7,315.41,60.28,769,50
+Myanmar,MMR,Asia,1350,364.23,329.44,34.8,530,19
+Poland,POL,Europe,994,363.9,330.84,33.06,893,283
+Malaysia,MYS,Asia,1301,361.58,251.77,109.81,616,65
+United Arab Emirates,ARE,Asia,998,318.68,226.57,92.11,754,10
+Sweden,SWE,Europe,1094,276.71,200.52,76.2,987,171
+Iran,IRN,Asia,932,276.57,202.46,74.11,852,108
+Italy,ITA,Europe,812,267.56,216.56,51.0,625,171
+Romania,ROU,Europe,778,261.54,236.71,24.82,640,95
+Denmark,DNK,Europe,628,249.72,232.53,17.19,542,22
+Argentina,ARG,South America,553,245.84,203.83,42.01,352,63
+Cambodia,KHM,Asia,556,239.63,226.94,12.7,510,7
+Czechia,CZE,Europe,642,235.14,188.35,46.79,373,100
+Finland,FIN,Europe,667,234.31,162.02,72.29,364,42
+Spain,ESP,Europe,794,231.55,209.67,21.88,630,252
+Türkiye,TUR,Asia,555,229.76,198.54,31.22,460,87
+Austria,AUT,Europe,1081,210.12,180.18,29.94,893,45
+Hungary,HUN,Europe,1211,206.93,192.23,14.7,612,34
+Bulgaria,BGR,Europe,851,198.02,171.98,26.04,665,90
+Pakistan,PAK,Asia,515,166.51,156.78,9.73,423,38
+Venezuela,VEN,South America,667,155.25,119.1,36.15,624,28
+Ireland,IRL,Europe,606,154.06,142.8,11.26,526,55
+Mexico,MEX,North America,484,153.68,139.68,14.0,295,73
+Singapore,SGP,Asia,490,152.31,123.06,29.25,395,1
+New Zealand,NZL,Oceania,683,146.72,140.4,6.32,424,162
+Belarus,BLR,Europe,495,145.49,138.89,6.6,290,83
+Uganda,UGA,Africa,420,145.15,140.38,4.78,411,19
+South Africa,ZAF,Africa,592,143.84,135.13,8.71,492,59
+Norway,NOR,Europe,454,142.88,120.12,22.77,396,68
+Syria,SYR,Asia,573,139.16,134.19,4.96,357,13
+Bangladesh,BGD,Asia,343,106.93,97.51,9.42,283,28
+Portugal,PRT,Europe,267,105.01,95.71,9.3,221,73
+Gambia,GMB,Africa,431,102.99,96.79,6.2,362,35
+Jordan,JOR,Asia,445,102.94,93.87,9.06,338,13
+Switzerland,CHE,Europe,371,99.61,90.27,9.34,223,103
+Nigeria,NGA,Africa,412,95.93,94.27,1.66,224,35
+Sierra Leone,SLE,Africa,217,78.52,77.65,0.87,184,47
+Croatia,HRV,Europe,311,72.57,69.32,3.25,245,89
+Mongolia,MNG,Asia,193,71.45,67.29,4.16,128,4
+Cyprus,CYP,Europe,296,69.66,69.42,0.24,258,17
+Greece,GRC,Europe,253,67.67,63.69,3.98,195,40
+Estonia,EST,Europe,333,66.67,53.23,13.44,308,8
+Azerbaijan,AZE,Asia,212,63.99,55.32,8.67,146,8
+Chile,CHL,South America,182,63.83,56.6,7.23,119,43
+Belgium,BEL,Europe,237,62.44,57.56,4.88,169,59
+Bosnia and Herzegovina,BIH,Europe,337,62.23,58.2,4.03,229,61
+Hong Kong,HKG,Asia,202,58.95,43.16,15.8,156,12
+Egypt,EGY,Africa,184,56.34,50.29,6.05,150,20
+Nepal,NPL,Asia,213,55.59,48.36,7.23,173,4
+Uzbekistan,UZB,Asia,208,54.26,49.46,4.81,176,12
+Peru,PER,South America,157,53.61,47.85,5.77,66,29
+Colombia,COL,South America,173,51.09,47.18,3.91,81,36
+Serbia,SRB,Europe,203,50.33,44.29,6.04,147,37
+Morocco,MAR,Africa,192,49.24,43.55,5.69,122,35
+Sri Lanka,LKA,Asia,170,48.56,43.36,5.2,128,15
+Taiwan,TWN,Asia,164,48.14,39.49,8.65,100,38
+Qatar,QAT,Asia,134,43.92,29.87,14.06,90,5
+Ethiopia,ETH,Africa,100,43.38,42.28,1.11,75,8
+Georgia,GEO,Asia,214,42.44,38.67,3.77,110,11
+Latvia,LVA,Europe,137,38.48,36.98,1.5,112,20
+Lebanon,LBN,Asia,199,35.41,33.85,1.56,132,60
+Cuba,CUB,North America,177,34.5,34.3,0.19,160,25
+Lithuania,LTU,Europe,103,33.89,32.67,1.22,82,11
+Puerto Rico,PRI,North America,194,33.37,32.0,1.37,138,60
+Kazakhstan,KAZ,Asia,161,33.13,31.72,1.41,120,25
+Malawi,MWI,Africa,130,32.84,31.55,1.29,107,50
+Saudi Arabia,SAU,Asia,105,32.51,26.95,5.56,73,11
+Moldova,MDA,Europe,150,32.34,31.0,1.35,114,14
+Armenia,ARM,Asia,140,30.86,29.16,1.7,103,10
+Kenya,KEN,Africa,165,27.98,25.36,2.62,68,58
+North Macedonia,MKD,Europe,88,27.78,27.09,0.69,70,22
+Ecuador,ECU,South America,96,26.72,24.11,2.61,46,14
+Uruguay,URY,South America,104,25.37,24.61,0.76,78,23
+Algeria,DZA,Africa,105,23.7,18.89,4.81,51,8
+Laos,LAO,Asia,68,22.63,20.69,1.94,59,10
+Bolivia,BOL,South America,81,21.57,20.76,0.81,34,20
+Monaco,MCO,Europe,56,20.33,14.58,5.75,45,1
+Albania,ALB,Europe,103,19.93,17.86,2.07,52,23
+Israel,ISR,Asia,85,19.02,17.57,1.45,59,18
+Kosovo,XKX,Europe,107,16.65,16.54,0.11,70,31
+Guatemala,GTM,North America,31,15.35,14.68,0.67,12,9
+Montenegro,MNE,Europe,91,14.02,14.02,0.0,65,22
+Congo (Congo-Brazzaville),COG,Africa,49,13.56,11.79,1.77,34,5
+Iceland,ISL,Europe,51,13.2,12.94,0.26,35,14
+Libya,LBY,Africa,44,13.17,12.26,0.91,39,3
+Turkmenistan,TKM,Asia,110,11.97,11.97,0.0,85,1
+Ghana,GHA,Africa,83,11.86,11.35,0.51,37,10
+Iraq,IRQ,Asia,71,11.27,8.29,2.98,39,10
+El Salvador,SLV,North America,37,10.77,10.77,0.0,9,6
+Oman,OMN,Asia,49,10.75,10.3,0.44,30,10
+Guernsey,GGY,Europe,69,10.47,10.47,0.0,50,8
+Honduras,HND,North America,31,10.32,9.72,0.6,19,8
+Guinea,GIN,Africa,81,10.08,9.34,0.74,44,7
+Tanzania,TZA,Africa,60,9.46,9.2,0.26,44,13
+Panama,PAN,North America,32,9.44,9.44,0.0,17,7
+Slovenia,SVN,Europe,54,9.15,8.98,0.17,34,26
+Guyana,GUY,South America,30,8.97,8.87,0.1,17,6
+Jamaica,JAM,North America,41,8.76,7.37,1.39,23,10
+Bahrain,BHR,Asia,66,8.6,6.84,1.75,34,11
+Kyrgyzstan,KGZ,Asia,73,8.43,7.98,0.45,38,7
+Slovakia,SVK,Europe,32,8.32,8.32,0.0,23,13
+Palestine,PSE,Asia,40,8.29,8.14,0.15,26,10
+Gibraltar,GIB,Europe,28,7.89,7.61,0.28,21,1
+Curaçao,CUW,South America,28,7.88,3.64,4.24,16,1
+Malta,MLT,Europe,78,7.62,7.11,0.51,26,31
+Côte d'Ivoire,CIV,Africa,27,7.57,7.34,0.23,19,2
+Saint Vincent and the Grenadines,VCT,North America,61,7.11,7.03,0.07,23,12
+Luxembourg,LUX,Europe,34,7.04,7.04,0.0,18,12
+Kuwait,KWT,Asia,38,6.87,5.14,1.73,20,2
+Guam,GUM,Oceania,59,6.86,6.39,0.47,25,10
+Liberia,LBR,Africa,106,6.86,6.86,0.0,42,11
+Suriname,SUR,South America,28,6.7,6.27,0.44,18,3
+Zimbabwe,ZWE,Africa,42,6.36,6.36,0.0,25,4
+Paraguay,PRY,South America,24,5.88,5.88,0.0,12,8
+Eritrea,ERI,Africa,40,5.86,5.39,0.47,19,11
+Liechtenstein,LIE,Europe,84,5.79,5.79,0.0,13,16
+Antigua and Barbuda,ATG,North America,25,5.75,5.75,0.0,19,9
+Afghanistan,AFG,Asia,43,5.33,4.98,0.35,25,8
+Central African Republic,CAF,Africa,19,5.31,5.31,0.0,16,3
+Guadeloupe,GLP,North America,49,5.31,5.3,0.01,27,11
+Tunisia,TUN,Africa,19,5.12,5.12,0.0,14,5
+Senegal,SEN,Africa,24,5.11,4.42,0.68,14,6
+Benin,BEN,Africa,26,5.05,4.93,0.12,10,10
+Trinidad and Tobago,TTO,South America,17,4.6,4.6,0.0,5,3
+Andorra,AND,Europe,66,4.59,4.59,0.0,17,8
+Nicaragua,NIC,North America,30,4.58,4.46,0.12,12,8
+Macau,MAC,Asia,17,4.47,2.67,1.8,14,2
+North Korea,PRK,Asia,30,4.42,4.28,0.14,19,1
+Costa Rica,CRI,North America,24,4.33,4.33,0.0,16,10
+Madagascar,MDG,Africa,15,4.32,3.69,0.63,11,3
+French Polynesia,PYF,Oceania,22,4.27,4.04,0.23,9,11
+Cayman Islands,CYM,North America,20,4.22,4.22,0.0,13,5
+Angola,AGO,Africa,18,4.09,3.96,0.13,17,2
+Zambia,ZMB,Africa,38,3.73,3.69,0.03,13,4
+Rwanda,RWA,Africa,14,3.55,3.38,0.17,8,7
+Greenland,GRL,North America,12,3.51,2.44,1.08,11,3
+San Marino,SMR,Europe,20,3.47,3.45,0.02,8,4
+Congo (Democratic Republic),COD,Africa,49,3.3,2.8,0.5,16,3
+Cameroon,CMR,Africa,54,3.26,3.26,0.0,14,9
+Haiti,HTI,North America,17,3.26,3.26,0.0,8,1
+Fiji,FJI,Oceania,18,3.2,3.2,0.0,8,3
+Saint Lucia,LCA,North America,25,3.06,3.06,0.0,16,7
+Gabon,GAB,Africa,18,3.01,3.01,0.0,15,6
+Dominican Republic,DOM,North America,10,2.97,2.97,0.0,9,7
+Mauritius,MUS,Africa,17,2.82,2.76,0.07,9,7
+Somalia,SOM,Africa,16,2.8,2.52,0.28,15,4
+Bermuda,BMU,North America,7,2.71,2.71,0.0,4,4
+New Caledonia,NCL,Oceania,9,2.62,2.62,0.0,5,1
+Yemen,YEM,Asia,30,2.5,2.5,0.0,12,3
+Comoros,COM,Africa,11,2.49,2.49,0.0,4,3
+Botswana,BWA,Africa,12,2.27,2.27,0.0,8,4
+Jersey,JEY,Europe,34,2.26,2.23,0.03,6,10
+British Virgin Islands,VGB,North America,29,2.2,1.92,0.28,11,7
+Saint Kitts and Nevis,KNA,North America,22,2.1,2.1,0.0,8,3
+Samoa,WSM,Oceania,15,2.05,1.33,0.71,7,1
+Réunion,REU,Africa,7,2.0,2.0,0.0,4,4
+Tajikistan,TJK,Asia,9,1.92,1.78,0.14,9,2
+South Sudan,SSD,Africa,9,1.88,1.88,0.0,5,1
+Namibia,NAM,Africa,12,1.84,1.84,0.0,8,4
+Faroe Islands,FRO,Europe,36,1.82,1.82,0.0,11,21
+French Guiana,GUF,South America,3,1.72,1.72,0.0,3,1
+Isle of Man,IMN,Europe,19,1.64,1.64,0.0,9,8
+Bhutan,BTN,Asia,15,1.56,1.56,0.0,6,2
+Lesotho,LSO,Africa,16,1.53,1.53,0.0,6,10
+Djibouti,DJI,Africa,9,1.53,1.53,0.0,3,3
+Grenada,GRD,North America,9,1.36,1.36,0.0,6,4
+Saint Martin,MAF,North America,12,1.34,1.34,0.0,5,6
+Barbados,BRB,North America,4,1.33,1.33,0.0,2,3
+Mozambique,MOZ,Africa,15,1.33,0.47,0.85,8,5
+Mauritania,MRT,Africa,3,1.3,1.3,0.0,3,1
+Martinique,MTQ,North America,10,1.28,1.23,0.06,9,3
+Burundi,BDI,Africa,21,1.26,1.1,0.17,5,6
+Western Sahara,ESH,Africa,4,1.26,1.26,0.0,2,3
+Togo,TGO,Africa,14,1.22,0.98,0.24,8,6
+Papua New Guinea,PNG,Oceania,9,1.16,0.81,0.35,6,2
+Montserrat,MSR,North America,3,1.16,1.16,0.0,3,1
+American Samoa,ASM,Oceania,16,1.15,1.15,0.0,7,9
+Bahamas,BHS,North America,6,1.08,1.08,0.0,5,2
+Turks and Caicos Islands,TCA,North America,11,1.0,0.72,0.29,4,2
+Dominica,DMA,North America,6,0.98,0.98,0.0,5,1
+Vanuatu,VUT,Oceania,19,0.97,0.97,0.0,5,1
+Chad,TCD,Africa,16,0.96,0.96,0.0,4,1
+United States Virgin Islands,VIR,North America,5,0.95,0.95,0.0,4,3
+Tonga,TON,Oceania,8,0.88,0.42,0.46,2,1
+Mali,MLI,Africa,2,0.87,0.87,0.0,2,1
+Nauru,NRU,Oceania,26,0.87,0.87,0.0,2,11
+Burkina Faso,BFA,Africa,13,0.85,0.85,0.0,5,1
+Sint Maarten,SXM,North America,7,0.85,0.85,0.0,3,4
+Aruba,ABW,South America,7,0.82,0.82,0.0,3,2
+Åland Islands,ALA,Europe,1,0.81,0.81,0.0,1,1
+Marshall Islands,MHL,Oceania,10,0.81,0.81,0.0,3,3
+Brunei,BRN,Asia,7,0.78,0.73,0.05,4,3
+Svalbard and Jan Mayen,SJM,Europe,3,0.71,0.71,0.0,3,1
+Belize,BLZ,North America,8,0.71,0.71,0.0,5,3
+"Bonaire, Sint Eustatius and Saba",BES,South America,3,0.7,0.7,0.0,1,1
+Equatorial Guinea,GNQ,Africa,6,0.69,0.69,0.0,5,1
+Micronesia,FSM,Oceania,4,0.62,0.62,0.0,3,3
+Niger,NER,Africa,2,0.6,0.6,0.0,2,1
+Palau,PLW,Oceania,6,0.57,0.57,0.0,3,4
+Sudan,SDN,Africa,18,0.56,0.56,0.0,6,2
+Anguilla,AIA,North America,5,0.56,0.56,0.0,2,4
+Saint Barthélemy,BLM,North America,3,0.55,0.55,0.0,3,2
+Northern Mariana Islands,MNP,Oceania,9,0.54,0.54,0.0,4,2
+Maldives,MDV,Asia,7,0.48,0.48,0.0,4,2
+Saint Pierre and Miquelon,SPM,North America,1,0.43,0.43,0.0,1,1
+Eswatini,SWZ,Africa,3,0.39,0.39,0.0,3,3
+Tuvalu,TUV,Oceania,2,0.37,0.37,0.0,2,1
+Cook Islands,COK,Oceania,8,0.35,0.35,0.0,3,2
+Falkland Islands,FLK,South America,4,0.35,0.35,0.0,4,1
+Seychelles,SYC,Africa,3,0.31,0.31,0.0,2,3
+Saint Helena,SHN,Africa,3,0.29,0.29,0.0,2,2
+Timor-Leste,TLS,Asia,5,0.28,0.28,0.0,1,5
+Norfolk Island,NFK,Oceania,4,0.26,0.26,0.0,2,1
+Cabo Verde,CPV,Africa,3,0.24,0.24,0.0,2,2
+Sao Tome and Principe,STP,Africa,1,0.19,0.19,0.0,1,1
+Guinea-Bissau,GNB,Africa,1,0.19,0.19,0.0,1,1
+Mayotte,MYT,Africa,2,0.17,0.17,0.0,1,2
+Solomon Islands,SLB,Oceania,8,0.14,0.14,0.0,2,1
+Christmas Island,CXR,Asia,1,0.11,0.11,0.0,1,1
+Niue,NIU,Oceania,4,0.09,0.09,0.0,2,3
+Kiribati,KIR,Oceania,2,0.08,0.08,0.0,1,2

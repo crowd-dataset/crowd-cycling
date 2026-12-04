@@ -261,10 +261,12 @@ Settings are read from `config` (JSON); `default.config` shows the structure and
 | `gap_check.py`, `camera_motion.py`, `rider_motion.py`, `companion_check.py` | the cyclist-following stages |
 | `cyclist_following_vlm.py` | helpers shared by the stages (sequences, timing, clips) |
 | `convoy_traffic_light_pipeline.py`, `run_pipeline.py` | traffic-light state at each crossing |
-| `gap_unclear.py`, `readme_figures.py` | diagnostics and the README figures |
+| `gap_unclear.py`, `footage_hours.py` | why Q1 is unclear (and the one-sided rule); footage per country |
+| `readme_figures.py`, `paper_figures.py`, `example_frames.py` | README and paper figures; blurred example frames |
+| `ground_truth_analysis.py` | analysis of the two-reviewer ground truth, as fixed in the plan |
 | `review/` | the ground-truth review form |
 | `review_set.py`, `clip_alignment.py`, `vlm_2x2.py`, `following_model_test.py` | tools for the review set |
-| `docs/ground_truth/` | the analysis plan of the ground truth |
+| `docs/ground_truth/`, `docs/registered_report.md` | the analysis plan of the ground truth; Registered Report decision note |
 | `figures/` | README figures: PNG, interactive HTML, and the data behind them |
 | `common.py`, `custom_logger.py`, `logmod.py` | configuration and logging |
 

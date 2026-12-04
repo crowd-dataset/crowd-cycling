@@ -123,3 +123,6 @@ output.txt
 traffic-light-detection/model_weights/roadmarkingsyolov8m.pt
 # crowd-cycling review clips and their key (YouTube-derived video; the key holds the pipeline labels)
 clips/
+
+# manuscript (kept out of git; Shadab, 2026-12-04)
+paper/

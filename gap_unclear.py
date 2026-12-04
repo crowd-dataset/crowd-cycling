@@ -59,6 +59,20 @@ def reason(row: dict[str, str]) -> str:
     return "traffic on one side only"
 
 
+def one_sided(row: dict[str, str]) -> str:
+    """Secondary Q1 rule for pairs with traffic on one side only (Shadab, 2026-12-04; not the main Q1 rule).
+
+    Both riders crossed in one opening in crossing traffic, with no vehicle between them, but the opening is
+    closed by a vehicle on one side only: "after a vehicle" when a vehicle passed at most GAP_SECONDS before the
+    leader entered (the riders went as soon as it had passed), "before a vehicle" when one arrived at most
+    GAP_SECONDS after the follower left. Empty for every other pair.
+    """
+    if reason(row) != "traffic on one side only":
+        return ""
+    before = to_float(row.get("vehicle_before_seconds"))
+    return "after a vehicle" if before is not None and before <= GAP_SECONDS else "before a vehicle"
+
+
 def main() -> None:
     csv.field_size_limit(10**9)
     with GAP_CSV.open(encoding="utf-8") as handle:
@@ -103,6 +117,15 @@ def main() -> None:
 
     group_table("continent")
     group_table("country", TOP_COUNTRIES)
+
+    sides = Counter(one_sided(g) for g in gaps)
+    print("\nsecondary rule, traffic on one side only (Q1 yes, one-sided):")
+    for side in ("after a vehicle", "before a vehicle"):
+        print(f"  {sides[side]:5d}  {side}")
+    decided = sum(counts[r] for r in ("decided_A", "decided_B"))
+    with_one_sided = decided + sides["after a vehicle"] + sides["before a vehicle"]
+    share = 100 * with_one_sided / total
+    print(f"  Q1 decided with the secondary rule: {with_one_sided:,} of {total:,} ({share:.1f}%)")
 
     print("\nmedian headway (s) and group size per reason")
     for name in counts:

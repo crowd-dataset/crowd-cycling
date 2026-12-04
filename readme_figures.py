@@ -6,7 +6,8 @@ Figures for the README (Shadab, 2026-12-04).
     python readme_figures.py gif      # anywhere: figures/q1_idea.gif, a drawn animation of Q1 (no footage)
 
 `export` uses gap_unclear.py's reasons on data/cyclist_gap_candidates.csv and writes one row per country
-(counts only), plus the pipeline funnel in figures/pipeline_funnel.csv. `plot` reads those two files, so
+(counts only), the pipeline funnel in figures/pipeline_funnel.csv and one row per candidate pair without
+identifiers in figures/pairs.csv (for paper_figures.py). `plot` reads those two files, so
 the figures can be rebuilt from the repository alone. The HTML files embed Plotly (include_plotlyjs=True) so
 that they also open through htmlpreview.github.io.
 """
@@ -79,6 +80,19 @@ def export() -> None:
         writer.writerow(["country", "iso3", "continent", "candidates", *REASONS])
         for (country, iso3, continent), row in sorted(counts.items()):
             writer.writerow([country, iso3, continent, sum(row.values()), *(row[r] for r in REASONS)])
+
+    # one row per candidate pair, without identifiers, for paper_figures.py
+    with (FIGURES / "pairs.csv").open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["reason", "continent", "cyclist_count", "median_headway_seconds", "gap_seconds",
+                         "vehicle_before_seconds", "vehicle_after_seconds", "conflict_vehicles"])
+        for gap in gaps:
+            candidate = candidates.get(gap["sequence_id"], {})
+            place = mapping.get(candidate.get("mapping_id", ""), {})
+            writer.writerow([g.reason(gap), place.get("continent", ""), gap.get("cyclist_count", ""),
+                             candidate.get("median_headway_seconds", ""), gap.get("gap_seconds", ""),
+                             gap.get("vehicle_before_seconds", ""), gap.get("vehicle_after_seconds", ""),
+                             gap.get("conflict_vehicles", "")])
 
     def count(path: str, column: str) -> int:
         with open(path, encoding="utf-8") as handle:
