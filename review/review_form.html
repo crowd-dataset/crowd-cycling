@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Cyclist following review</title>
+<meta name="referrer" content="no-referrer">
+<title>Cyclist video review</title>
 <style>
 :root {
   --bg: #f6f7f9; --card: #fff; --ink: #1c1f24; --muted: #646b75; --line: #dde1e6;
@@ -22,27 +23,23 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.45 syst
 header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; padding: 10px 16px; background: var(--card); border-bottom: 1px solid var(--line); }
 header h1 { font-size: 16px; margin: 0; font-weight: 600; }
 header .who { margin-left: auto; color: var(--muted); font-size: 14px; }
-a, .link { color: var(--accent); cursor: pointer; background: none; border: 0; font: inherit; padding: 0; text-decoration: underline; }
 main { max-width: 1200px; margin: 0 auto; padding: 16px; }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px; }
 .hidden { display: none !important; }
+#nolink { max-width: 560px; margin: 40px auto; text-align: center; }
 
-/* reviewer picker */
-#pick { max-width: 560px; margin: 40px auto; text-align: center; }
-#pick p { color: var(--muted); }
-.pickbtns { display: flex; gap: 12px; justify-content: center; margin-top: 18px; flex-wrap: wrap; }
-.big { font-size: 17px; padding: 14px 26px; border-radius: 10px; border: 1px solid var(--accent); background: var(--accent-soft); color: var(--ink); cursor: pointer; min-width: 170px; }
-.big:hover { background: var(--accent); color: #fff; }
-
-/* review layout */
 #review { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(300px, 1fr); gap: 16px; align-items: start; }
 @media (max-width: 860px) { #review { grid-template-columns: 1fr; } }
-.progress { grid-column: 1 / -1; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.bar { flex: 1 1 200px; height: 10px; background: var(--line); border-radius: 5px; overflow: hidden; position: relative; }
+.full { grid-column: 1 / -1; }
+.progress { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.bar { flex: 1 1 200px; height: 10px; background: var(--line); border-radius: 5px; overflow: hidden; }
 .bar > div { height: 100%; background: var(--accent); width: 0; transition: width .2s; }
 .progress .count { font-weight: 600; white-space: nowrap; }
 .progress .answered { color: var(--muted); white-space: nowrap; }
 .progress select { font: inherit; padding: 4px; border-radius: 6px; border: 1px solid var(--line); background: var(--card); color: var(--ink); max-width: 210px; }
+details.task summary { cursor: pointer; font-weight: 600; }
+details.task ol { margin: 8px 0 4px; padding-left: 22px; }
+details.task p { margin: 6px 0; color: var(--muted); }
 
 video { width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 8px; display: block; }
 .vidbar { display: flex; gap: 8px; align-items: center; margin-top: 8px; flex-wrap: wrap; }
@@ -52,66 +49,58 @@ video { width: 100%; aspect-ratio: 16 / 9; background: #000; border-radius: 8px;
 .legend { margin-top: 8px; color: var(--muted); font-size: 13px; }
 .sw { display: inline-block; width: 11px; height: 11px; border: 2px solid; border-radius: 2px; vertical-align: -1px; margin-right: 3px; }
 
-fieldset { border: 0; padding: 0; margin: 0; }
-legend { font-weight: 600; margin-bottom: 8px; padding: 0; }
-.choice { display: flex; gap: 10px; align-items: flex-start; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 6px; cursor: pointer; }
-.choice:hover { border-color: var(--accent); }
-.choice input { margin-top: 3px; accent-color: var(--accent); }
-.choice.sel { border-color: var(--accent); background: var(--accent-soft); }
-.choice .name { font-weight: 600; }
-.choice .hint { display: block; color: var(--muted); font-size: 13px; }
-.q { margin-bottom: 14px; }
-.q .hint { display: block; color: var(--muted); font-size: 13px; font-weight: 400; margin-top: 2px; }
+fieldset.q { border: 0; padding: 0; margin: 0 0 18px; }
+fieldset.q legend { font-weight: 600; margin-bottom: 4px; padding: 0; }
+.qhint { color: var(--muted); font-size: 13px; margin: 0 0 8px; }
 .yn { display: flex; gap: 8px; }
-.yn .choice { flex: 1; justify-content: center; margin-bottom: 0; font-weight: 600; }
-.choice kbd { margin-left: auto; color: var(--muted); font: 12px ui-monospace, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; align-self: center; }
-textarea { width: 100%; min-height: 64px; font: inherit; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); resize: vertical; }
-label.cl { display: block; font-weight: 600; margin: 12px 0 6px; }
-label.cl span { font-weight: 400; color: var(--muted); }
-.nav { display: flex; gap: 10px; margin-top: 14px; align-items: center; flex-wrap: wrap; }
+.choice { flex: 1; display: flex; gap: 10px; align-items: center; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; cursor: pointer; font-weight: 600; }
+.choice:hover { border-color: var(--accent); }
+.choice input { accent-color: var(--accent); }
+.choice.sel { border-color: var(--accent); background: var(--accent-soft); }
+.choice kbd { margin-left: auto; color: var(--muted); font: 12px ui-monospace, monospace; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+textarea { width: 100%; min-height: 48px; margin-top: 8px; font: inherit; padding: 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); resize: vertical; }
+.nav { display: flex; gap: 10px; margin-top: 4px; align-items: center; flex-wrap: wrap; }
 .nav button.main { font-size: 15px; padding: 9px 18px; border-radius: 8px; border: 1px solid var(--accent); background: var(--accent); color: #fff; cursor: pointer; }
 .nav button.sec { font-size: 15px; padding: 9px 18px; border-radius: 8px; border: 1px solid var(--line); background: var(--card); color: var(--ink); cursor: pointer; }
 .nav button:disabled { opacity: .45; cursor: default; }
 #status { font-size: 13px; color: var(--muted); min-height: 1.4em; margin-top: 8px; }
 #status.ok { color: var(--ok); } #status.warn { color: var(--warn); } #status.bad { color: var(--bad); font-weight: 600; }
-
-/* help matrix */
-.help { margin-top: 16px; font-size: 13px; }
-.help h2 { font-size: 14px; margin: 0 0 6px; }
-.help p { margin: 4px 0; color: var(--muted); }
-.matrix { border-collapse: collapse; width: 100%; margin: 6px 0; }
-.matrix th, .matrix td { border: 1px solid var(--line); padding: 5px 7px; text-align: left; vertical-align: top; }
-.matrix thead th { background: var(--bg); font-weight: 600; }
-.matrix tbody th { background: var(--bg); font-weight: 600; width: 34%; }
-.matrix td { font-family: ui-monospace, monospace; font-size: 12.5px; }
-.done { grid-column: 1 / -1; border-color: var(--ok); color: var(--ok); }
+.done { border-color: var(--ok); color: var(--ok); }
 </style>
 </head>
 <body>
 <header>
-  <h1>Cyclist following: ground-truth review</h1>
+  <h1>Cyclist video review</h1>
   <div class="who" id="who"></div>
 </header>
 <main>
-  <section id="pick" class="card hidden">
-    <h2>Who are you?</h2>
-    <p>Two reviewers each watch all clips on their own. Pick your number; you only see your own answers, and every
-      answer is saved at once, so you can stop and come back later on any device.</p>
-    <div class="pickbtns">
-      <button class="big" data-r="1">Reviewer 1</button>
-      <button class="big" data-r="2">Reviewer 2</button>
-    </div>
+  <section id="nolink" class="card hidden">
+    <h2>Please use your own link</h2>
+    <p>Open this page with the personal link you were sent. It keeps your answers separate from everyone else's.</p>
   </section>
 
   <section id="review" class="hidden">
-    <div class="progress card">
+    <div class="progress card full">
       <span class="count" id="count"></span>
       <div class="bar" title="answered"><div id="barfill"></div></div>
       <span class="answered" id="answered"></span>
       <select id="jump" aria-label="Go to clip"></select>
       <button class="small" id="nextopen">Next unanswered</button>
     </div>
-    <div id="alldone" class="card done hidden">All clips are answered. Thank you! You can still go back and change any answer.</div>
+
+    <details class="task card full" id="task">
+      <summary>How to review</summary>
+      <ol>
+        <li>Watch the video (replay it or slow it down as often as you like).</li>
+        <li>Answer Q1. Optionally, comment on your answer.</li>
+        <li>Answer Q2. Optionally, comment on your answer.</li>
+        <li>Go to the next video and repeat.</li>
+      </ol>
+      <p>Each answer is saved as soon as you give it, so you can stop and come back later with the same link.
+        Please do not discuss the videos with the other reviewer until you are both done.</p>
+    </details>
+
+    <div id="alldone" class="card done full hidden">All videos are answered. Thank you! You can still go back and change any answer.</div>
 
     <div class="card">
       <video id="video" muted loop playsinline controls autoplay preload="auto"></video>
@@ -128,24 +117,25 @@ label.cl span { font-weight: 400; color: var(--muted); }
     <div class="card">
       <form id="form" onsubmit="return false">
         <div id="questions"></div>
-        <label class="cl" for="comment">Comment <span>(optional, e.g. why, "unsure", or that a box is not on a
-          cyclist)</span></label>
-        <textarea id="comment" maxlength="2000"></textarea>
         <div class="nav">
           <button type="button" class="sec" id="prev">← Previous</button>
           <button type="button" class="main" id="next">Next →</button>
         </div>
         <div id="status" aria-live="polite"></div>
       </form>
-
     </div>
   </section>
 </main>
 
 <script>
+// Guidance per question (Alexandros, 2026-12-01).
 const HINTS = {
-  q1: 'For example: goes when the Leader goes, through the same gap in traffic, waits while the Leader waits.',
-  q2: 'For example: they talk, ride side by side, arrive and leave together, an adult with a child.',
+  q1: 'This is about the decision to cross: does the Follower appear to base when and where they cross on what the ' +
+      'Leader does (for example: crosses when the Leader crosses, through the same gap in traffic, or waits while ' +
+      'the Leader waits)? Riding close behind in the same direction is not enough on its own.',
+  q2: 'Answer yes only if something concrete suggests they know each other (for example: they talk, ride side by ' +
+      'side, arrive and leave together, an adult with a child). Riding close together in the same direction is not ' +
+      'enough on its own; if nothing concrete points to it, answer no.',
 };
 const $ = id => document.getElementById(id);
 const store = {
@@ -153,21 +143,23 @@ const store = {
   set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} },
   del(k) { try { localStorage.removeItem(k); } catch (e) {} },
 };
-let clips = [], questions = {}, yesno = [], answers = {}, reviewer = null, idx = 0, rate = 1;
-let commentTimer = null, lastSentComment = null;
+let token = null, clips = [], questions = {}, yesno = [], answers = {}, idx = 0, rate = 1;
+const timers = {};          // comment field -> debounce timer
+const lastSent = {};        // comment field -> text last sent for the current clip
 
-// answers that could not be sent (login ended, network): kept in the browser and sent again later
-function pendingKey() { return 'cycling-review-pending-' + reviewer; }
+function api(path) { return path + (path.includes('?') ? '&' : '?') + 'k=' + encodeURIComponent(token); }
+
+// answers that could not be sent (network): kept in the browser and sent again later
+function pendingKey() { return 'cycling-review-pending-' + token.slice(0, 8); }
 function pending() { try { return JSON.parse(store.get(pendingKey()) || '{}'); } catch (e) { return {}; } }
 function setPending(p) { Object.keys(p).length ? store.set(pendingKey(), JSON.stringify(p)) : store.del(pendingKey()); }
 
 function status(text, cls) { const s = $('status'); s.textContent = text; s.className = cls || ''; }
 
 async function send(clip, fields) {
-  const body = Object.assign({ reviewer, clip }, fields);
   try {
-    const r = await fetch('api/answer', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-    if (r.status === 401) throw { login: true };
+    const r = await fetch(api('api/answer'), { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(Object.assign({ clip }, fields)) });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const d = await r.json();
     answers[clip] = d.saved;
@@ -177,8 +169,7 @@ async function send(clip, fields) {
   } catch (e) {
     const p = pending(); p[clip] = Object.assign(p[clip] || {}, fields); setPending(p);
     answers[clip] = Object.assign({}, answers[clip] || {}, fields);
-    if (e && e.login) status('Not saved yet: your login ended after 10 minutes without activity. Reload the page and log in; this answer is kept and sent then.', 'bad');
-    else status('Not saved yet (no connection to the server). It is kept in this browser and sent again on your next answer or reload.', 'bad');
+    status('Not saved yet (no connection to the server). It is kept in this browser and sent again on your next answer or reload.', 'bad');
     return false;
   }
 }
@@ -206,17 +197,25 @@ function buildQuestions() {
   Object.keys(questions).forEach((q, n) => {
     const fs = document.createElement('fieldset');
     fs.className = 'q';
-    fs.innerHTML = `<legend>Q${n + 1}. ${questions[q]} <span style="color:var(--bad)">*</span><span class="hint">${HINTS[q] || ''}</span></legend><div class="yn"></div>`;
+    fs.innerHTML = `<legend>Q${n + 1}. ${questions[q]} <span style="color:var(--bad)">*</span></legend>
+      <p class="qhint">${HINTS[q] || ''}</p><div class="yn"></div>
+      <textarea id="c_${q}" maxlength="2000" placeholder="Comment on your answer (optional)"></textarea>`;
     yesno.forEach(v => {
       const lab = document.createElement('label');
       lab.className = 'choice';
-      lab.innerHTML = `<input type="radio" name="${q}" value="${v}"><span class="name">${v[0].toUpperCase() + v.slice(1)}</span><kbd>${key++}</kbd>`;
+      lab.innerHTML = `<input type="radio" name="${q}" value="${v}"><span>${v[0].toUpperCase() + v.slice(1)}</span><kbd>${key++}</kbd>`;
       lab.querySelector('input').addEventListener('change', () => choose(q, v));
       fs.querySelector('.yn').appendChild(lab);
     });
+    const ta = fs.querySelector('textarea'), field = q + '_comment';
+    ta.addEventListener('input', () => { clearTimeout(timers[field]); timers[field] = setTimeout(() => saveComment(field), 800); });
+    ta.addEventListener('blur', () => { if (timers[field]) saveComment(field); });
     $('questions').appendChild(fs);
   });
 }
+
+function commentFields() { return Object.keys(questions).map(q => q + '_comment'); }
+function commentBox(field) { return $('c_' + field.replace('_comment', '')); }
 
 function mark(a) {
   document.querySelectorAll('.choice input').forEach(i => {
@@ -225,93 +224,91 @@ function mark(a) {
   });
 }
 
-function choose(q, v) {
-  const clip = clips[idx].clip;
-  mark(Object.assign({}, answers[clip] || {}, { [q]: v }));
-  status('Saving…', 'warn');
-  const fields = { [q]: v };
-  const com = $('comment').value;
-  if (com !== ((answers[clip] || {}).comment || '')) { fields.comment = com; lastSentComment = com; }
-  send(clip, fields).then(updateProgress);
+function changedComments(clip) {
+  const out = {};
+  commentFields().forEach(f => {
+    const v = commentBox(f).value;
+    if (v !== ((answers[clip] || {})[f] || '') && v !== lastSent[f]) { out[f] = v; lastSent[f] = v; }
+  });
+  return out;
 }
 
-function saveComment() {
-  clearTimeout(commentTimer); commentTimer = null;
-  const clip = clips[idx].clip, com = $('comment').value;
-  if (com === ((answers[clip] || {}).comment || '') || com === lastSentComment) return Promise.resolve(true);
-  lastSentComment = com;
+function choose(q, v) {
+  const clip = clips[idx].clip;
+  answers[clip] = Object.assign({}, answers[clip] || {}, { [q]: v });  // at once, so a quick second click keeps it
+  mark(answers[clip]);
   status('Saving…', 'warn');
-  return send(clip, { comment: com });
+  send(clip, Object.assign({ [q]: v }, changedComments(clip))).then(updateProgress);
+}
+
+function saveComment(field) {
+  clearTimeout(timers[field]); timers[field] = null;
+  const clip = clips[idx].clip, v = commentBox(field).value;
+  if (v === ((answers[clip] || {})[field] || '') || v === lastSent[field]) return Promise.resolve(true);
+  lastSent[field] = v;
+  status('Saving…', 'warn');
+  return send(clip, { [field]: v });
+}
+
+function saveAllComments() {
+  return Promise.all(commentFields().map(f => (timers[f] ? saveComment(f) : true)));
 }
 
 function updateProgress() {
   const n = answeredCount();
-  $('count').textContent = `Clip ${idx + 1} of ${clips.length}`;
+  $('count').textContent = `Video ${idx + 1} of ${clips.length}`;
   $('answered').textContent = `${n} answered`;
   $('barfill').style.width = (100 * n / clips.length) + '%';
   $('alldone').classList.toggle('hidden', n < clips.length);
   $('nextopen').disabled = n >= clips.length;
-  const sel = $('jump');
-  [...sel.options].forEach((o, k) => {
-    const a = answers[clips[k].clip];
-    o.textContent = `${isDone(a) ? '✓' : '·'} ${k + 1}: ${clips[k].city}`;
+  [...$('jump').options].forEach((o, k) => {
+    o.textContent = `${isDone(answers[clips[k].clip]) ? '✓' : '·'} ${k + 1}: ${clips[k].city}`;
   });
-  sel.value = String(idx);
+  $('jump').value = String(idx);
 }
 
 function show(k) {
-  if (commentTimer) saveComment();
+  saveAllComments();
   idx = Math.max(0, Math.min(clips.length - 1, k));
   const c = clips[idx], a = answers[c.clip] || {};
-  history.replaceState(null, '', `#r${reviewer}-${idx + 1}`);
+  history.replaceState(null, '', `?k=${encodeURIComponent(token)}#${idx + 1}`);
   const v = $('video');
-  v.src = 'videos/' + encodeURIComponent(c.clip);
+  v.src = api('videos/' + encodeURIComponent(c.clip));
   v.playbackRate = rate;
   v.play().catch(() => {});
   $('place').textContent = [c.city, c.country].filter(Boolean).join(', ');
   mark(a);
-  $('comment').value = a.comment || '';
-  lastSentComment = null;
+  commentFields().forEach(f => { commentBox(f).value = a[f] || ''; lastSent[f] = null; });
   $('prev').disabled = idx === 0;
   $('next').textContent = idx === clips.length - 1 ? 'Finish' : 'Next →';
   status(a.time ? 'Saved ✓ ' + a.time.slice(0, 16) : '', a.time ? 'ok' : '');
   if (pending()[c.clip]) status('Not saved yet: kept in this browser, sent with your next answer or on reload.', 'bad');
   updateProgress();
-  window.scrollTo({ top: 0, behavior: 'instant' in window ? 'instant' : 'auto' });
+  window.scrollTo({ top: 0 });
 }
 
 async function next() {
   const c = clips[idx];
-  if (!isDone(answers[c.clip])) { status('Answer both questions first (the comment is optional).', 'bad'); return; }
-  await saveComment();
+  if (!isDone(answers[c.clip])) { status('Answer both questions first (the comments are optional).', 'bad'); return; }
+  await saveAllComments();
   if (idx < clips.length - 1) show(idx + 1);
-  else { const j = firstOpen(0); if (j >= 0) { show(j); status('Clip ' + (j + 1) + ' has no answer yet.', 'warn'); } else updateProgress(); }
-}
-
-async function start(r) {
-  reviewer = r; store.set('cycling-review-reviewer', r);
-  $('pick').classList.add('hidden');
-  $('who').innerHTML = `Reviewer ${r} · <button class="link" id="switch">not you?</button>`;
-  $('switch').onclick = () => {
-    if (!confirm('Switch to the other reviewer? Only do this if you are not reviewer ' + reviewer + '.')) return;
-    store.del('cycling-review-reviewer'); location.hash = ''; location.reload();
-  };
-  const ra = await fetch('api/answers/' + r);
-  answers = ra.ok ? await ra.json() : {};
-  const sel = $('jump'); sel.innerHTML = '';
-  clips.forEach((c, k) => { const o = document.createElement('option'); o.value = k; sel.appendChild(o); });
-  $('review').classList.remove('hidden');
-  const m = location.hash.match(/^#r(\d)-(\d+)$/);
-  let k = m && m[1] === r ? parseInt(m[2], 10) - 1 : firstOpen(0);
-  show(k < 0 ? 0 : k);
-  if (Object.keys(pending()).length) flushPending().then(updateProgress);
+  else { const j = firstOpen(0); if (j >= 0) { show(j); status('Video ' + (j + 1) + ' has no answer yet.', 'warn'); } else updateProgress(); }
 }
 
 async function init() {
-  const d = await (await fetch('api/clips')).json();
+  const fromUrl = new URLSearchParams(location.search).get('k');
+  token = fromUrl || store.get('cycling-review-k');
+  if (!token) { $('nolink').classList.remove('hidden'); return; }
+  const r = await fetch(api('api/clips'));
+  if (!r.ok) { store.del('cycling-review-k'); $('nolink').classList.remove('hidden'); return; }
+  store.set('cycling-review-k', token);
+  const d = await r.json();
   clips = d.clips; questions = d.questions; yesno = d.answers;
+  $('who').textContent = 'Reviewer ' + d.reviewer;
+  const ra = await fetch(api('api/answers'));
+  answers = ra.ok ? await ra.json() : {};
   buildQuestions();
-  document.querySelectorAll('#pick .big').forEach(b => b.onclick = () => start(b.dataset.r));
+  clips.forEach((c, k) => { const o = document.createElement('option'); o.value = k; $('jump').appendChild(o); });
   $('prev').onclick = () => show(idx - 1);
   $('next').onclick = next;
   $('nextopen').onclick = () => { const j = firstOpen(idx + 1); if (j >= 0) show(j); };
@@ -321,12 +318,9 @@ async function init() {
     rate = parseFloat(b.dataset.rate); $('video').playbackRate = rate;
     document.querySelectorAll('[data-rate]').forEach(x => x.classList.toggle('on', x === b));
   });
-  $('comment').addEventListener('input', () => { clearTimeout(commentTimer); commentTimer = setTimeout(saveComment, 800); });
-  $('comment').addEventListener('blur', () => { if (commentTimer) saveComment(); });
   document.addEventListener('keydown', e => {
-    if (!reviewer || e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT' || e.metaKey || e.ctrlKey || e.altKey) return;
-    const n = parseInt(e.key, 10);
-    const qs = Object.keys(questions);
+    if (e.target.tagName === 'TEXTAREA' || e.target.tagName === 'SELECT' || e.metaKey || e.ctrlKey || e.altKey) return;
+    const n = parseInt(e.key, 10), qs = Object.keys(questions);
     if (n >= 1 && n <= qs.length * yesno.length) {
       choose(qs[Math.floor((n - 1) / yesno.length)], yesno[(n - 1) % yesno.length]); e.preventDefault();
     }
@@ -334,18 +328,18 @@ async function init() {
     else if (e.key === 'ArrowLeft') { show(idx - 1); e.preventDefault(); }
   });
   window.addEventListener('beforeunload', () => {
-    if (!commentTimer) return;
-    const clip = clips[idx].clip;
-    const blob = new Blob([JSON.stringify({ reviewer, clip, comment: $('comment').value })], { type: 'application/json' });
-    navigator.sendBeacon && navigator.sendBeacon('api/answer', blob);
+    const fields = {};
+    commentFields().forEach(f => { if (timers[f]) fields[f] = commentBox(f).value; });
+    if (Object.keys(fields).length && navigator.sendBeacon) {
+      navigator.sendBeacon(api('api/answer'), new Blob([JSON.stringify(Object.assign({ clip: clips[idx].clip }, fields))], { type: 'application/json' }));
+    }
   });
-  window.addEventListener('hashchange', () => {
-    const h = location.hash.match(/^#r(\d)-(\d+)$/);
-    if (reviewer && h && h[1] === reviewer && parseInt(h[2], 10) - 1 !== idx) show(parseInt(h[2], 10) - 1);
-  });
-  const m = location.hash.match(/^#r(\d)-/);
-  const r = store.get('cycling-review-reviewer') || (m && m[1]);
-  if (r === '1' || r === '2') start(r); else $('pick').classList.remove('hidden');
+  $('review').classList.remove('hidden');
+  if (answeredCount() === 0) $('task').open = true;
+  const m = location.hash.match(/^#(\d+)$/);
+  const k = m ? parseInt(m[1], 10) - 1 : firstOpen(0);
+  show(k < 0 ? 0 : k);
+  if (Object.keys(pending()).length) flushPending().then(updateProgress);
 }
 init();
 </script>

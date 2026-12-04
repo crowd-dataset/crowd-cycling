@@ -1,46 +1,57 @@
-"""Web form for the crowd-cycling ground-truth review (Pavlo, 2026-11-28).
+"""Web form for the crowd-cycling ground-truth review (Pavlo, 2026-11-28; questions Alexandros, 2026-11-30/12-01).
 
-Two reviewers each watch the 98 ground-truth clips and answer two yes/no questions per clip, with an optional comment
-(Alexandros, 2026-11-30): Q1 does the Follower appear to take the Leader's traffic behaviour into consideration?
-Q2 do the cyclists appear to know each other? The cell of the 2x2 matrix is derived from the two answers, only in the
-export (Q1 yes + Q2 no = cyclist following, yes + yes = riding as a unit, no + yes = independently cautious friends,
-no + no = incidental co-presence). Each answer is saved here on the server as soon as it is given, so a reviewer can stop and come back
-later. A reviewer only ever gets their own answers back; both are only in the export, which is served only on the
-direct address (TU/e network), never through the tunnel.
+Two reviewers each watch the 98 ground-truth clips and answer two yes/no questions per clip, each with an optional
+comment:
 
-Data folder (REVIEW_DATA, default ~/crowd-cycling-review; not in git): videos/clip_NNN.mp4, ground_truth.xlsx and
-README.md as shared in the Google folder; this writes answers_reviewer_1.json / answers_reviewer_2.json there (the
-current answers) and answers_log.jsonl (every save, append only).
+    Q1  Does the Follower appear to take the Leader's traffic behaviour into consideration?
+    Q2  Do the cyclists appear to know each other?
 
-    python review/review_form.py            # http://0.0.0.0:8774 (REVIEW_PORT, REVIEW_HOST)
+Reviewers stay naive: the page never mentions the 2x2 matrix, its cells or "cyclist following". The cell is derived
+from the two answers only in the export (Q1 yes + Q2 no = cyclist following, yes + yes = riding as a unit,
+no + yes = independently cautious friends, no + no = incidental co-presence).
 
-Pages: /  the form;  /admin  progress of both reviewers and the export links;  /export.xlsx  both reviewers' answers
-and the derived matrix cell per clip;  /export.csv  the same as CSV.
+Each reviewer has a private link, /?k=TOKEN; the tokens are in DATA/reviewers.json (made on first start, never in git
+or notes). Every page and video needs a valid token, and a token only ever gets its own reviewer's answers back.
+Each answer is saved here as soon as it is given, so a reviewer can stop and come back later.
+
+Data folder (REVIEW_DATA, default ~/crowd-cycling-review; not in git): videos/clip_NNN.mp4 and ground_truth.xlsx
+(columns clip, city, country); this writes answers_reviewer_1.json / answers_reviewer_2.json there (the current
+answers) and answers_log.jsonl (every save, append only).
+
+    python review/review_form.py            # http://127.0.0.1:8774 (REVIEW_PORT, REVIEW_HOST)
+
+Pages: /?k=TOKEN  the form;  /admin  progress of both reviewers and the export links;  /export.xlsx  both reviewers'
+answers and the derived matrix cell per clip;  /export.csv  the same as CSV. The last three answer only requests that
+did not come through the Cloudflare tunnel (lin4080: http://100.80.227.26:8774/admin on the TU/e network).
 """
 import csv
 import io
 import json
 import os
 import re
+import secrets
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qs, urlsplit
 
 import openpyxl
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.expanduser(os.environ.get('REVIEW_DATA', '~/crowd-cycling-review'))
-HOST = os.environ.get('REVIEW_HOST', '0.0.0.0')
+HOST = os.environ.get('REVIEW_HOST', '127.0.0.1')
 PORT = int(os.environ.get('REVIEW_PORT', '8774'))
 XLSX = os.path.join(DATA, 'ground_truth.xlsx')
 VIDEOS = os.path.join(DATA, 'videos')
 LOG = os.path.join(DATA, 'answers_log.jsonl')
+TOKENS_FILE = os.path.join(DATA, 'reviewers.json')
 REVIEWERS = ('1', '2')
 QUESTIONS = {
     'q1': "Does the Follower appear to take the Leader's traffic behaviour into consideration?",
     'q2': 'Do the cyclists appear to know each other?',
 }
 ANSWERS = ('yes', 'no')
+FIELDS = ('q1', 'q1_comment', 'q2', 'q2_comment')
 CELLS = {('yes', 'no'): 'cyclist following', ('yes', 'yes'): 'riding as a unit',
          ('no', 'yes'): 'independently cautious friends', ('no', 'no'): 'incidental co-presence'}
 MAX_COMMENT = 2000
@@ -60,8 +71,20 @@ def load_clips():
     return clips
 
 
+def load_tokens():
+    """{token: reviewer}; made once, mode 600."""
+    if not os.path.exists(TOKENS_FILE):
+        tokens = {secrets.token_urlsafe(16): r for r in REVIEWERS}
+        fd = os.open(TOKENS_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, 'w') as f:
+            json.dump(tokens, f, indent=1)
+    with open(TOKENS_FILE) as f:
+        return {str(k): str(v) for k, v in json.load(f).items() if str(v) in REVIEWERS}
+
+
 CLIPS = load_clips()
 CLIP_NAMES = {c['clip'] for c in CLIPS}
+TOKENS = load_tokens()
 
 
 def answers_path(rev):
@@ -89,7 +112,7 @@ def save_answer(rev, clip, fields):
     with lock:
         ans = load_answers(rev)
         old = ans.get(clip, {})
-        entry = {k: fields[k] if fields.get(k) is not None else old.get(k, '') for k in ('q1', 'q2', 'comment')}
+        entry = {k: fields[k] if fields.get(k) is not None else old.get(k, '') for k in FIELDS}
         entry['time'] = time.strftime('%Y-%m-%d %H:%M:%S')
         ans[clip] = entry
         tmp = answers_path(rev) + '.tmp'
@@ -102,7 +125,7 @@ def save_answer(rev, clip, fields):
 
 
 EXPORT_HEAD = ['clip', 'city', 'country'] + [f'reviewer_{r}_{k}' for r in REVIEWERS
-                                             for k in ('q1', 'q2', 'cell', 'comment')]
+                                             for k in (*FIELDS, 'cell')]
 
 
 def export_rows():
@@ -111,7 +134,7 @@ def export_rows():
         row = [c['clip'], c['city'], c['country']]
         for r in REVIEWERS:
             e = a[r].get(c['clip'], {})
-            row += [e.get('q1', ''), e.get('q2', ''), cell(e), e.get('comment', '')]
+            row += [e.get(k, '') for k in FIELDS] + [cell(e)]
         yield row
 
 
@@ -122,7 +145,7 @@ def export_xlsx():
     ws.append(EXPORT_HEAD)
     for r in export_rows():
         ws.append([v or None for v in r])
-    for col, width in zip('ABCDEFGHIJK', (14, 16, 16, 8, 8, 30, 45, 8, 8, 30, 45)):
+    for col, width in zip('ABCDEFGHIJKLM', (14, 16, 16, 8, 40, 8, 40, 28, 8, 40, 8, 40, 28)):
         ws.column_dimensions[col].width = width
     ws.freeze_panes = 'B2'
     ws2 = wb.create_sheet('Questions')
@@ -151,13 +174,16 @@ class Handler(BaseHTTPRequestHandler):
 
     def log_message(self, fmt, *args):
         if not self.path.startswith('/videos/'):
+            # never log the token
             print(time.strftime('%F %T'), self.headers.get('Cf-Connecting-Ip') or self.client_address[0],
-                  fmt % args, flush=True)
+                  re.sub(r'k=[^& ]+', 'k=***', fmt % args), flush=True)
 
     def direct(self):
-        """True on the direct address (TU/e network); False for requests through the Cloudflare tunnel (and the
-        password gate in front of it, which passes cloudflared's headers on)."""
+        """True on the machine itself; False for requests through the Cloudflare tunnel."""
         return not any(h in self.headers for h in ('Cf-Connecting-Ip', 'Cf-Ray', 'X-Forwarded-For'))
+
+    def reviewer(self, query):
+        return TOKENS.get((query.get('k') or [''])[0])
 
     def send(self, code, body, ctype='text/plain; charset=utf-8', extra=None):
         if isinstance(body, str):
@@ -166,6 +192,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header('Content-Type', ctype)
         self.send_header('Content-Length', str(len(body)))
         self.send_header('Cache-Control', 'no-store')
+        self.send_header('Referrer-Policy', 'no-referrer')
         for k, v in (extra or {}).items():
             self.send_header(k, v)
         self.end_headers()
@@ -215,21 +242,16 @@ class Handler(BaseHTTPRequestHandler):
             pass
 
     def do_GET(self):
-        path = self.path.split('?')[0]
+        url = urlsplit(self.path)
+        path, query = url.path, parse_qs(url.query)
         if path in ('/', '/index.html'):
             with open(os.path.join(HERE, 'review_form.html'), 'rb') as f:  # re-read: edits show on reload
                 return self.send(200, f.read(), 'text/html; charset=utf-8')
-        if path.startswith('/videos/'):
-            return self.send_video(path[len('/videos/'):])
-        if path == '/api/clips':
-            return self.send_json({'clips': CLIPS, 'questions': QUESTIONS, 'answers': ANSWERS})
-        m = re.match(r'/api/answers/(\d)$', path)
-        if m and m.group(1) in REVIEWERS:
-            with lock:
-                return self.send_json(load_answers(m.group(1)))
+        if path == '/favicon.ico':
+            return self.send(204, b'')
         if path in ('/admin', '/export.xlsx', '/export.csv'):
             if not self.direct():
-                return self.send(403, f'The export is only on the direct address (TU/e network), port {PORT}{path}')
+                return self.send(403, 'Not available here.')
             stamp = time.strftime('%Y-%m-%d_%H%M')
             if path == '/export.xlsx':
                 return self.send(200, export_xlsx(),
@@ -239,31 +261,43 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send(200, export_csv(), 'text/csv; charset=utf-8',
                                  {'Content-Disposition': f'attachment; filename="ground_truth_{stamp}.csv"'})
             return self.send(200, self.admin_page(), 'text/html; charset=utf-8')
-        if path == '/favicon.ico':
-            return self.send(204, b'')
+        rev = self.reviewer(query)
+        if not rev:
+            return self.send(403, 'This link is not valid. Please use the link you were sent.')
+        if path.startswith('/videos/'):
+            return self.send_video(path[len('/videos/'):])
+        if path == '/api/clips':
+            return self.send_json({'clips': CLIPS, 'questions': QUESTIONS, 'answers': ANSWERS, 'reviewer': rev})
+        if path == '/api/answers':
+            with lock:
+                return self.send_json(load_answers(rev))
         self.send(404, 'not found')
 
     do_HEAD = do_GET
 
     def do_POST(self):
-        if self.path != '/api/answer':
+        url = urlsplit(self.path)
+        if url.path != '/api/answer':
             return self.send(404, 'not found')
+        rev = self.reviewer(parse_qs(url.query))
+        if not rev:
+            return self.send_json({'error': 'link not valid'}, 403)
         try:
             n = int(self.headers.get('Content-Length') or 0)
             if n > 20000:
                 return self.send_json({'error': 'too long'}, 413)
             d = json.loads(self.rfile.read(n))
-            rev, clip = str(d.get('reviewer')), str(d.get('clip'))
-            if rev not in REVIEWERS or clip not in CLIP_NAMES:
-                raise ValueError('reviewer or clip')
+            clip = str(d.get('clip'))
+            if clip not in CLIP_NAMES:
+                raise ValueError('clip')
             fields = {}
             for q in QUESTIONS:
                 if d.get(q) is not None:
                     if d[q] not in ANSWERS:
                         raise ValueError(q)
                     fields[q] = d[q]
-            if d.get('comment') is not None:
-                fields['comment'] = str(d['comment'])[:MAX_COMMENT]
+                if d.get(q + '_comment') is not None:
+                    fields[q + '_comment'] = str(d[q + '_comment'])[:MAX_COMMENT]
         except (ValueError, json.JSONDecodeError, AttributeError) as e:
             return self.send_json({'error': f'bad request: {e}'}, 400)
         self.send_json({'ok': True, 'saved': save_answer(rev, clip, fields)})
@@ -274,7 +308,7 @@ class Handler(BaseHTTPRequestHandler):
         pairs = [(a['1'][c['clip']], a['2'][c['clip']]) for c in CLIPS
                  if complete(a['1'].get(c['clip'], {})) and complete(a['2'].get(c['clip'], {}))]
         both = len(pairs)
-        same = {k: sum(1 for x, y in pairs if x[k] == y[k]) for k in ('q1', 'q2')}
+        same = {k: sum(1 for x, y in pairs if x[k] == y[k]) for k in QUESTIONS}
         agree = sum(1 for x, y in pairs if cell(x) == cell(y))
         last = {r: max((v.get('time', '') for v in a[r].values()), default='-') for r in REVIEWERS}
         n = len(CLIPS)
@@ -283,13 +317,14 @@ class Handler(BaseHTTPRequestHandler):
 <title>Cycling review admin</title>
 <style>body{{font:15px system-ui,sans-serif;max-width:640px;margin:24px auto;padding:0 16px}}
 td,th{{padding:4px 12px 4px 0;text-align:left}}a{{color:#1d4ed8}}</style>
-<h1>Cyclist following: review progress</h1>
+<h1>Cycling review: progress</h1>
 <table><tr><th></th><th>answered</th><th>last answer</th></tr>{rows}</table>
-<p>Both answered: {both} of {n}; same Q1: {same['q1']}, same Q2: {same['q2']}, same matrix cell: {agree} (of {both}).</p>
+<p>Both answered: {both} of {n}; same Q1: {same['q1']}, same Q2: {same['q2']},
+same matrix cell: {agree} (of {both}).</p>
 <p><a href="/export.xlsx">Download both reviewers' answers (xlsx, with the matrix cell)</a> &middot;
 <a href="/export.csv">CSV</a></p>
-<p style="color:#666">Only on the TU/e network (not through the tunnel). Do not show this page to a reviewer
-before both are done.</p>'''
+<p style="color:#666">Only on the direct address (TU/e network), not through the tunnel.
+Do not show this page to a reviewer before both are done.</p>'''
 
 
 if __name__ == '__main__':
