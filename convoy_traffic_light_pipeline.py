@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 """
 Mapping driven traffic light annotation for cyclist convoy events.
 
@@ -19,16 +17,19 @@ Processing
 3. Analyse an extended window before the first crossing so the controlling signal
    can be identified even when it later leaves the dashcam view.
 4. Build YOLO traffic light tracks from class 9 detections.
-5. Use Gemma E4B once per approach to select the signal controlling the ego car
-   and classify the state for each convoy.
-6. If YOLO missed the controlling signal, run one E4B full scene fallback.
-7. Load Gemma 12B only after E4B has been released, and only for unresolved
+5. Use Gemma E4B once per approach to select the signal controlling the ego car.
+6. Classify the selected signal crop at dense timestamps using HSV, LAB and
+   temporally constrained smoothing. Use Gemma only for ambiguous colour crops.
+7. If YOLO missed the controlling signal, run one E4B full scene fallback.
+8. Load Gemma 12B only after E4B has been released, and only for unresolved
    approaches.
-8. Write one row per convoy and aggregate convoy and cyclist counts by signal state.
+9. Write one row per convoy and aggregate convoy and cyclist counts by signal state.
 
 No command line parser is used. Project settings are read from common.py and the
 constants below.
 """
+
+from __future__ import annotations
 
 import ast
 import csv
@@ -45,6 +46,7 @@ from pathlib import Path
 from typing import Any, Iterable, Optional
 
 import cv2
+import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
 import common
@@ -57,11 +59,20 @@ from utils.source_video import build_source_video_provider
 
 PROJECT_ROOT = Path.cwd()
 
-MAPPING_CSV = Path(str(common.get_configs("mapping")))
+MAPPING_CSV = Path(str(common.get_configs("mapping") or "mapping.csv"))
 SEQUENCE_CSV = Path("data/cyclist_crossing_sequences.csv")
 
 OUTPUT_DIRECTORY = Path("data/convoy_traffic_light_gemma")
+# Public, reader facing output with only the fields required for analysis.
 RESULT_CSV = OUTPUT_DIRECTORY / "convoy_traffic_light_results.csv"
+
+# Detailed rows are kept in a hidden file only so completed approaches can be
+# resumed without rerunning Gemma. Full audit information is also available in
+# each approach's result.json and in approach_results.jsonl.
+INTERNAL_RESULT_CSV = (
+    OUTPUT_DIRECTORY / ".convoy_traffic_light_resume.csv"
+)
+
 SUMMARY_CSV = OUTPUT_DIRECTORY / "convoy_traffic_light_summary.csv"
 APPROACH_JSONL = OUTPUT_DIRECTORY / "approach_results.jsonl"
 
@@ -90,9 +101,49 @@ MIN_TRACK_OBSERVATIONS = 2
 CANDIDATE_TEMPORAL_CROPS = 4
 CROP_EXPANSION = 3.2
 
-E4B_IMAGE_TOKEN_BUDGET = 720
-MODEL_12B_IMAGE_TOKEN_BUDGET = 820
-MAX_NEW_TOKENS = 1200
+# Gemma selects the motor vehicle signal controlling the ego vehicle. The
+# selected track is then classified crop by crop with a deterministic colour
+# pipeline. Gemma is used again only when the crop classifier is genuinely
+# ambiguous at a crossing boundary.
+RUN_SELECTED_SIGNAL_TIMELINE_REFINEMENT = True
+USE_GEMMA_FOR_AMBIGUOUS_COLOUR_CROPS = True
+
+STATE_TIMELINE_PRE_SECONDS = 5.0
+STATE_TIMELINE_POST_SECONDS = 0.75
+STATE_TIMELINE_STEP_SECONDS = 0.25
+STATE_TIMELINE_MAX_FRAMES = 40
+STATE_TIMELINE_CROP_EXPANSION = 1.65
+STATE_TIMELINE_MAX_TRACK_GAP_SECONDS = 0.20
+STATE_TIMELINE_BOUNDARY_TOLERANCE_SECONDS = 0.18
+STATE_TIMELINE_MAX_CARRY_SECONDS = 0.60
+
+# HSV and LAB colour evidence.
+STATE_COLOUR_MIN_SCORE = 0.18
+STATE_COLOUR_MIN_CONFIDENCE = 0.58
+STATE_COLOUR_GEMMA_OVERRIDE_CONFIDENCE = 0.68
+STATE_COLOUR_MIN_COMPONENT_PIXELS = 3
+STATE_COLOUR_MIN_SATURATION = 55
+STATE_COLOUR_MIN_VALUE = 70
+
+# Only ambiguous timelines call Gemma. The response contains a compact tile list.
+STATE_TIMELINE_IMAGE_TOKEN_BUDGET = 560
+STATE_TIMELINE_MAX_NEW_TOKENS = 800
+
+# Incrementing this value forces older rows to be processed once with the new
+# deterministic temporal colour method.
+PIPELINE_VERSION = "temporal_colour_v4"
+
+# Start at 560 vision tokens per image. If CUDA memory is exhausted, inference
+# automatically retries once at 280 tokens per image.
+E4B_CANDIDATE_IMAGE_TOKEN_BUDGET = 560
+E4B_FULL_SCENE_IMAGE_TOKEN_BUDGET = 560
+MODEL_12B_IMAGE_TOKEN_BUDGET = 560
+OOM_RETRY_IMAGE_TOKEN_BUDGET = 280
+SUPPORTED_IMAGE_TOKEN_BUDGETS = (70, 140, 280, 560, 1120)
+
+# The required structured JSON is much shorter than 1,200 tokens. Reducing this
+# limit lowers generation memory and runtime.
+MAX_NEW_TOKENS = 640
 
 MIN_RELEVANCE_CONFIDENCE = 0.65
 MIN_STATE_CONFIDENCE = 0.65
@@ -108,13 +159,48 @@ FTP_RETRY_WAIT_SECONDS = 10
 # Existing rows are preserved and replaced by sequence_id when reprocessed.
 RESUME_FROM_EXISTING_RESULTS = True
 
+# Unknown is a valid scientific result when both models completed but the visual
+# evidence was insufficient. Set this to True only when those cases should be
+# deliberately rerun.
+REPROCESS_UNKNOWN_RESULTS = False
+
+# Save videos for human verification. The extended approach video includes the
+# earlier traffic light view; each convoy also receives a shorter crossing clip.
+SAVE_VERIFICATION_SNIPPETS = True
+SAVE_APPROACH_CONTEXT_SNIPPET = True
+SAVE_PER_CONVOY_SNIPPETS = True
+CONVOY_SNIPPET_PRE_SECONDS = 3.0
+CONVOY_SNIPPET_POST_SECONDS = 2.0
+VERIFICATION_OUTPUT_FPS = 15.0
+VERIFICATION_MAX_WIDTH = 1920
+VERIFICATION_CANDIDATE_MAX_TIME_GAP_SECONDS = 0.30
+VERIFICATION_VIDEO_CODEC = "mp4v"
+
+# Use Pillow for local images. This avoids relying on torchvision's optional
+# JPEG and PNG extension, which is not required by this pipeline.
+USE_PILLOW_IMAGE_PREPROCESSING = True
+
 # Optional small test set. Empty means every mapping entry with a convoy event.
 ONLY_VIDEO_IDS: set[str] = set()
 MAX_APPROACHES: Optional[int] = None
 
 CUDA_MODEL_DTYPE = "bfloat16"
-CUDA_MEMORY_RESERVE_GIB = 1.0
+
+# Four bit NF4 substantially reduces model weight memory and keeps inference on
+# the RTX GPU instead of relying on slow disk offloading.
+USE_CUDA_4BIT_QUANTISATION = True
+CUDA_4BIT_QUANT_TYPE = "nf4"
+CUDA_4BIT_DOUBLE_QUANTISATION = True
+
+# Reserve memory for image embeddings, attention, generation and CUDA kernels.
+CUDA_MEMORY_RESERVE_GIB = 2.0
 CUDA_OFFLOAD_DIRECTORY = Path(".gemma4_cuda_offload")
+
+# Helps the CUDA allocator avoid fragmentation on repeated multimodal calls.
+os.environ.setdefault(
+    "PYTORCH_CUDA_ALLOC_CONF",
+    "expandable_segments:True",
+)
 
 VALID_STATES = {
     "red",
@@ -255,6 +341,14 @@ class Evidence:
     detail_board_path: Path
     candidate_board_path: Optional[Path]
     frame_times: list[float]
+    state_timeline_path: Optional[Path] = None
+    state_timeline_input_path: Optional[Path] = None
+    state_timeline_offsets: list[float] = field(default_factory=list)
+    state_timeline_observations: list[dict[str, Any]] = field(
+        default_factory=list
+    )
+    approach_signal_sequence: list[str] = field(default_factory=list)
+    state_classifier_method: str = ""
 
 
 @dataclass
@@ -458,13 +552,25 @@ def first_json_object(text: str) -> dict[str, Any]:
         elif character == "}":
             depth -= 1
             if depth == 0:
-                fragment = cleaned[start : index + 1]
+                fragment = cleaned[start:index + 1]
                 try:
                     parsed = json.loads(fragment)
                     return parsed if isinstance(parsed, dict) else {}
                 except json.JSONDecodeError:
                     return {}
     return {}
+
+
+def parse_json_value(value: Any) -> Any:
+    if isinstance(value, (dict, list, tuple, bool, int, float)):
+        return value
+    text_value = str(value or "").strip()
+    if not text_value:
+        return None
+    try:
+        return json.loads(text_value)
+    except json.JSONDecodeError:
+        return None
 
 
 # =============================================================================
@@ -1499,6 +1605,1908 @@ def make_candidate_board(
     return output
 
 
+def expanded_box_with_factor(
+    box: tuple[float, float, float, float],
+    factor: float,
+) -> tuple[float, float, float, float]:
+    x1, y1, x2, y2 = box
+    centre_x = (x1 + x2) / 2.0
+    centre_y = (y1 + y2) / 2.0
+    width = max(0.018, (x2 - x1) * factor)
+    height = max(0.040, (y2 - y1) * factor)
+    return (
+        clamp(centre_x - width / 2.0, 0.0, 1.0),
+        clamp(centre_y - height / 2.0, 0.0, 1.0),
+        clamp(centre_x + width / 2.0, 0.0, 1.0),
+        clamp(centre_y + height / 2.0, 0.0, 1.0),
+    )
+
+
+def crop_candidate_bgr(
+    frame: Any,
+    observation: Observation,
+) -> Any:
+    frame_height, frame_width = frame.shape[:2]
+    box = expanded_box_with_factor(
+        observation.box,
+        STATE_TIMELINE_CROP_EXPANSION,
+    )
+    x1, y1, x2, y2 = normalised_box_to_pixels(
+        box,
+        frame_width,
+        frame_height,
+    )
+    x1 = max(0, min(frame_width - 1, x1))
+    y1 = max(0, min(frame_height - 1, y1))
+    x2 = max(x1 + 1, min(frame_width, x2))
+    y2 = max(y1 + 1, min(frame_height, y2))
+    crop = frame[y1:y2, x1:x2]
+    if crop.size == 0:
+        return np.zeros((120, 80, 3), dtype=np.uint8)
+    return crop.copy()
+
+
+def selected_candidate_for_prediction(
+    evidence: Evidence,
+    prediction: ApproachPrediction,
+) -> Optional[Candidate]:
+    selected_id = prediction.relevant_candidate_id
+    if not selected_id:
+        return None
+    return next(
+        (
+            candidate
+            for candidate in evidence.candidates
+            if candidate.candidate_id == selected_id
+        ),
+        None,
+    )
+
+
+def timeline_sample_times(
+    approach: Approach,
+    candidate: Candidate,
+) -> list[float]:
+    first_crossing = min(
+        event.source_event_start_seconds
+        for event in approach.events
+    )
+    last_crossing = max(
+        event.source_event_end_seconds
+        for event in approach.events
+    )
+    first_observation = min(
+        observation.source_seconds
+        for observation in candidate.observations
+    )
+    last_observation = max(
+        observation.source_seconds
+        for observation in candidate.observations
+    )
+
+    start = max(
+        first_observation,
+        first_crossing - STATE_TIMELINE_PRE_SECONDS,
+    )
+    end = min(
+        last_observation,
+        last_crossing + STATE_TIMELINE_POST_SECONDS,
+    )
+    if end < start:
+        return []
+
+    times: set[float] = set()
+    current = start
+    while current <= end + 1e-9:
+        times.add(round(current, 3))
+        current += STATE_TIMELINE_STEP_SECONDS
+
+    # Exact crossing boundaries are always sampled.
+    for event in approach.events:
+        for boundary in (
+            event.source_event_start_seconds,
+            event.source_event_end_seconds,
+        ):
+            if first_observation <= boundary <= last_observation:
+                times.add(round(boundary, 3))
+
+    times.add(round(start, 3))
+    times.add(round(end, 3))
+    ordered = sorted(times)
+    if len(ordered) <= STATE_TIMELINE_MAX_FRAMES:
+        return ordered
+
+    mandatory = {
+        round(start, 3),
+        round(end, 3),
+    }
+    for event in approach.events:
+        mandatory.add(round(event.source_event_start_seconds, 3))
+        mandatory.add(round(event.source_event_end_seconds, 3))
+
+    selected = [value for value in ordered if value in mandatory]
+    selected = list(dict.fromkeys(selected))
+    remaining = [value for value in ordered if value not in selected]
+
+    while len(selected) < STATE_TIMELINE_MAX_FRAMES and remaining:
+        best = max(
+            remaining,
+            key=lambda value: min(
+                abs(value - chosen)
+                for chosen in selected
+            ),
+        )
+        selected.append(best)
+        remaining.remove(best)
+
+    return sorted(selected[:STATE_TIMELINE_MAX_FRAMES])
+
+
+def crossing_phase(
+    approach: Approach,
+    timestamp: float,
+) -> str:
+    for event in approach.events:
+        if (
+            event.source_event_start_seconds
+            <= timestamp
+            <= event.source_event_end_seconds
+        ):
+            return "CROSSING"
+
+    first_crossing = min(
+        event.source_event_start_seconds
+        for event in approach.events
+    )
+    return "BEFORE" if timestamp < first_crossing else "AFTER"
+
+
+def resized_colour_crop(crop: Any) -> Any:
+    height, width = crop.shape[:2]
+    if height <= 0 or width <= 0:
+        return np.zeros((180, 100, 3), dtype=np.uint8)
+
+    scale = max(1.0, 180.0 / float(height), 90.0 / float(width))
+    resized = cv2.resize(
+        crop,
+        (
+            max(16, int(round(width * scale))),
+            max(24, int(round(height * scale))),
+        ),
+        interpolation=cv2.INTER_CUBIC,
+    )
+    return cv2.GaussianBlur(resized, (3, 3), 0)
+
+
+def colour_position_prior(
+    state: str,
+    centroid_x: float,
+    centroid_y: float,
+    width: int,
+    height: int,
+) -> float:
+    if width <= 0 or height <= 0:
+        return 1.0
+
+    vertical = height >= width * 1.15
+    horizontal = width >= height * 1.15
+    expected = {
+        "red": 0.18,
+        "yellow": 0.50,
+        "green": 0.82,
+    }.get(state)
+
+    if expected is None or (not vertical and not horizontal):
+        return 1.0
+
+    position = (
+        centroid_y / max(1.0, float(height - 1))
+        if vertical
+        else centroid_x / max(1.0, float(width - 1))
+    )
+    gaussian = math.exp(
+        -0.5 * ((position - expected) / 0.34) ** 2
+    )
+    # Keep the prior gentle because some detectors cover only the lit lamp.
+    return 0.72 + 0.28 * gaussian
+
+
+def largest_component_evidence(
+    mask: Any,
+    hsv: Any,
+    state: str,
+) -> tuple[float, int, tuple[float, float]]:
+    mask_uint8 = (mask.astype(np.uint8) * 255)
+    kernel = np.ones((3, 3), dtype=np.uint8)
+    cleaned = cv2.morphologyEx(
+        mask_uint8,
+        cv2.MORPH_OPEN,
+        kernel,
+    )
+    cleaned = cv2.morphologyEx(
+        cleaned,
+        cv2.MORPH_CLOSE,
+        kernel,
+    )
+
+    component_count, labels, stats, centroids = (
+        cv2.connectedComponentsWithStats(
+            cleaned,
+            connectivity=8,
+        )
+    )
+    height, width = mask.shape[:2]
+    image_area = max(1, height * width)
+    best_score = 0.0
+    best_area = 0
+    best_centroid = (width / 2.0, height / 2.0)
+
+    for label in range(1, component_count):
+        area = int(stats[label, cv2.CC_STAT_AREA])
+        if area < STATE_COLOUR_MIN_COMPONENT_PIXELS:
+            continue
+
+        component = labels == label
+        saturation = float(np.mean(hsv[..., 1][component])) / 255.0
+        value = float(np.mean(hsv[..., 2][component])) / 255.0
+        box_area = max(
+            1,
+            int(stats[label, cv2.CC_STAT_WIDTH])
+            * int(stats[label, cv2.CC_STAT_HEIGHT]),
+        )
+        compactness = area / float(box_area)
+        area_ratio = area / float(image_area)
+        centroid_x, centroid_y = centroids[label]
+        position_prior = colour_position_prior(
+            state,
+            float(centroid_x),
+            float(centroid_y),
+            width,
+            height,
+        )
+
+        score = (
+            min(1.0, 11.0 * area_ratio + 1.6 * math.sqrt(area_ratio))
+            * (0.40 + 0.60 * saturation)
+            * (0.35 + 0.65 * value)
+            * (0.70 + 0.30 * compactness)
+            * position_prior
+        )
+        if score > best_score:
+            best_score = score
+            best_area = area
+            best_centroid = (
+                float(centroid_x),
+                float(centroid_y),
+            )
+
+    return clamp(best_score, 0.0, 1.0), best_area, best_centroid
+
+
+def classify_signal_colour(crop: Any) -> dict[str, Any]:
+    """
+    Classify one tightly cropped traffic signal using colour evidence.
+
+    HSV provides hue and saturation. LAB lightness prevents dark painted housing
+    from being treated as an illuminated lamp. The classifier is deliberately
+    conservative and returns unknown when evidence is weak.
+    """
+    prepared = resized_colour_crop(crop)
+    hsv = cv2.cvtColor(prepared, cv2.COLOR_BGR2HSV)
+    lab = cv2.cvtColor(prepared, cv2.COLOR_BGR2LAB)
+
+    hue = hsv[..., 0]
+    saturation = hsv[..., 1]
+    value = hsv[..., 2]
+    lightness = lab[..., 0]
+
+    illuminated = (
+        (saturation >= STATE_COLOUR_MIN_SATURATION)
+        & (value >= STATE_COLOUR_MIN_VALUE)
+        & (lightness >= 65)
+    )
+
+    masks = {
+        "red": illuminated
+        & (((hue <= 13) | (hue >= 165))),
+        "yellow": illuminated
+        & (hue >= 14)
+        & (hue <= 39),
+        "green": illuminated
+        & (hue >= 40)
+        & (hue <= 100),
+    }
+
+    scores: dict[str, float] = {}
+    component_areas: dict[str, int] = {}
+    centroids: dict[str, tuple[float, float]] = {}
+    for state, mask in masks.items():
+        score, area, centroid = largest_component_evidence(
+            mask,
+            hsv,
+            state,
+        )
+        scores[state] = round(score, 6)
+        component_areas[state] = area
+        centroids[state] = centroid
+
+    red_yellow = 0.0
+    if scores["red"] >= 0.20 and scores["yellow"] >= 0.20:
+        red_yellow = min(scores["red"], scores["yellow"]) * 0.95
+    scores["red_yellow"] = round(
+        clamp(red_yellow, 0.0, 1.0),
+        6,
+    )
+
+    colour_max = max(
+        scores["red"],
+        scores["yellow"],
+        scores["green"],
+        scores["red_yellow"],
+    )
+    median_value = float(np.median(value)) / 255.0
+    bright_fraction = float(np.mean(value >= 120))
+    scores["off"] = round(
+        clamp(
+            (1.0 - colour_max)
+            * max(0.0, 0.55 - median_value)
+            * max(0.0, 0.30 - bright_fraction)
+            * 4.0,
+            0.0,
+            0.70,
+        ),
+        6,
+    )
+
+    ranked = sorted(
+        scores.items(),
+        key=lambda item: item[1],
+        reverse=True,
+    )
+    top_state, top_score = ranked[0]
+    second_score = ranked[1][1]
+    margin = (
+        (top_score - second_score) / max(top_score, 1e-6)
+        if top_score > 0
+        else 0.0
+    )
+    confidence = clamp(
+        0.20 + 0.58 * top_score + 0.32 * margin,
+        0.0,
+        1.0,
+    )
+
+    if (
+        top_score < STATE_COLOUR_MIN_SCORE
+        or confidence < 0.42
+    ):
+        raw_state = "unknown"
+        confidence = min(confidence, 0.49)
+    else:
+        raw_state = top_state
+
+    return {
+        "raw_state": raw_state,
+        "raw_confidence": round(confidence, 4),
+        "scores": {
+            state: round(float(score), 4)
+            for state, score in scores.items()
+        },
+        "component_areas": component_areas,
+        "centroids": {
+            state: [round(point[0], 2), round(point[1], 2)]
+            for state, point in centroids.items()
+        },
+    }
+
+
+SMOOTH_COLOUR_STATES = (
+    "red",
+    "yellow",
+    "green",
+    "red_yellow",
+    "off",
+)
+
+
+def transition_penalty(previous: str, current: str) -> float:
+    if previous == current:
+        return 0.0
+
+    preferred = {
+        ("green", "yellow"): 0.18,
+        ("yellow", "red"): 0.18,
+        ("red", "red_yellow"): 0.22,
+        ("red_yellow", "green"): 0.18,
+        ("red", "green"): 0.38,
+        ("off", "red"): 0.45,
+        ("off", "green"): 0.45,
+        ("off", "yellow"): 0.55,
+        ("red", "off"): 0.55,
+        ("green", "off"): 0.55,
+        ("yellow", "off"): 0.55,
+    }
+    if (previous, current) in preferred:
+        return preferred[(previous, current)]
+
+    # Direct green to red can occur if yellow was missed, but is less likely.
+    if (previous, current) == ("green", "red"):
+        return 0.75
+    if (previous, current) == ("yellow", "green"):
+        return 1.05
+    if (previous, current) == ("red_yellow", "red"):
+        return 0.85
+    return 1.25
+
+
+def emission_cost(observation: dict[str, Any], state: str) -> float:
+    scores = observation.get("scores", {})
+    score = clamp(
+        finite_float(scores.get(state), 0.0) or 0.0,
+        0.0,
+        1.0,
+    )
+    # A small floor allows temporal continuity through one blurred frame.
+    probability = 0.02 + 0.98 * score
+    return -math.log(max(probability, 1e-6))
+
+
+def smooth_observation_segment(
+    segment: list[dict[str, Any]],
+) -> None:
+    if not segment:
+        return
+
+    costs: list[dict[str, float]] = []
+    backpointers: list[dict[str, str]] = []
+
+    first_costs = {
+        state: emission_cost(segment[0], state)
+        for state in SMOOTH_COLOUR_STATES
+    }
+    costs.append(first_costs)
+    backpointers.append({})
+
+    for index in range(1, len(segment)):
+        current_costs: dict[str, float] = {}
+        current_back: dict[str, str] = {}
+        for current in SMOOTH_COLOUR_STATES:
+            options = [
+                (
+                    costs[index - 1][previous]
+                    + transition_penalty(previous, current)
+                    + emission_cost(segment[index], current),
+                    previous,
+                )
+                for previous in SMOOTH_COLOUR_STATES
+            ]
+            best_cost, best_previous = min(
+                options,
+                key=lambda item: item[0],
+            )
+            current_costs[current] = best_cost
+            current_back[current] = best_previous
+        costs.append(current_costs)
+        backpointers.append(current_back)
+
+    final_state = min(
+        costs[-1],
+        key=costs[-1].get,
+    )
+    path = [final_state]
+    for index in range(len(segment) - 1, 0, -1):
+        path.append(backpointers[index][path[-1]])
+    path.reverse()
+
+    for index, (observation, state) in enumerate(zip(segment, path)):
+        scores = observation.get("scores", {})
+        state_score = clamp(
+            finite_float(scores.get(state), 0.0) or 0.0,
+            0.0,
+            1.0,
+        )
+        sorted_scores = sorted(
+            (
+                clamp(finite_float(value, 0.0) or 0.0, 0.0, 1.0)
+                for value in scores.values()
+            ),
+            reverse=True,
+        )
+        second = sorted_scores[1] if len(sorted_scores) > 1 else 0.0
+        neighbours = path[max(0, index - 2):min(len(path), index + 3)]
+        agreement = (
+            sum(item == state for item in neighbours)
+            / float(len(neighbours))
+        )
+        raw_bonus = (
+            observation.get("raw_confidence", 0.0)
+            if observation.get("raw_state") == state
+            else 0.0
+        )
+        margin = max(0.0, state_score - second)
+        confidence = clamp(
+            0.22
+            + 0.48 * state_score
+            + 0.18 * agreement
+            + 0.12 * raw_bonus
+            + 0.12 * margin,
+            0.0,
+            1.0,
+        )
+        if (
+            state_score < STATE_COLOUR_MIN_SCORE * 0.70
+            and raw_bonus <= 0.0
+        ):
+            observation["state"] = "unknown"
+            observation["confidence"] = round(
+                min(confidence, 0.49),
+                4,
+            )
+        else:
+            observation["state"] = state
+            observation["confidence"] = round(confidence, 4)
+
+
+def smooth_colour_observations(
+    observations: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    segment: list[dict[str, Any]] = []
+
+    def finish_segment() -> None:
+        nonlocal segment
+        smooth_observation_segment(segment)
+        segment = []
+
+    for observation in observations:
+        if not observation.get("tracked", False):
+            finish_segment()
+            observation["state"] = "unknown"
+            observation["confidence"] = 0.0
+            continue
+        segment.append(observation)
+    finish_segment()
+    return observations
+
+
+def compress_known_states(
+    observations: list[dict[str, Any]],
+    *,
+    maximum_offset: Optional[float] = None,
+    minimum_offset: Optional[float] = None,
+) -> list[str]:
+    sequence: list[str] = []
+    for observation in observations:
+        offset = float(observation["offset_seconds"])
+        if maximum_offset is not None and offset > maximum_offset:
+            continue
+        if minimum_offset is not None and offset < minimum_offset:
+            continue
+
+        state = str(observation.get("state", "unknown"))
+        confidence = finite_float(
+            observation.get("confidence"),
+            0.0,
+        ) or 0.0
+        if (
+            state not in {"red", "yellow", "green", "red_yellow", "off"}
+            or confidence < 0.45
+        ):
+            continue
+        if not sequence or sequence[-1] != state:
+            sequence.append(state)
+    return sequence
+
+
+def build_selected_signal_samples(
+    evidence: Evidence,
+    prediction: ApproachPrediction,
+) -> tuple[list[dict[str, Any]], list[Any]]:
+    candidate = selected_candidate_for_prediction(
+        evidence,
+        prediction,
+    )
+    if candidate is None or not candidate.observations:
+        return [], []
+
+    times = timeline_sample_times(
+        evidence.approach,
+        candidate,
+    )
+    if not times:
+        return [], []
+
+    frames, accepted_times = read_frames_at_times(
+        evidence.source_video,
+        times,
+    )
+    first_crossing = min(
+        event.source_event_start_seconds
+        for event in evidence.approach.events
+    )
+
+    observations: list[dict[str, Any]] = []
+    crops: list[Any] = []
+
+    for index, (frame, timestamp) in enumerate(
+        zip(frames, accepted_times),
+        start=1,
+    ):
+        nearest = candidate.nearest_observation(timestamp)
+        tracked = (
+            nearest is not None
+            and abs(nearest.source_seconds - timestamp)
+            <= STATE_TIMELINE_MAX_TRACK_GAP_SECONDS
+        )
+
+        if tracked and nearest is not None:
+            crop = crop_candidate_bgr(frame, nearest)
+            classified = classify_signal_colour(crop)
+        else:
+            crop = np.zeros((180, 100, 3), dtype=np.uint8)
+            classified = {
+                "raw_state": "unknown",
+                "raw_confidence": 0.0,
+                "scores": {
+                    state: 0.0
+                    for state in SMOOTH_COLOUR_STATES
+                },
+                "component_areas": {},
+                "centroids": {},
+            }
+
+        observations.append(
+            {
+                "tile": f"T{index:02d}",
+                "source_seconds": round(float(timestamp), 4),
+                "offset_seconds": round(
+                    float(timestamp - first_crossing),
+                    4,
+                ),
+                "phase": crossing_phase(
+                    evidence.approach,
+                    timestamp,
+                ),
+                "tracked": tracked,
+                "raw_state": classified["raw_state"],
+                "raw_confidence": classified["raw_confidence"],
+                "scores": classified["scores"],
+                "state": classified["raw_state"],
+                "confidence": classified["raw_confidence"],
+                "source": "hsv_lab",
+            }
+        )
+        crops.append(crop)
+
+    return smooth_colour_observations(observations), crops
+
+
+def write_selected_signal_timeline_board(
+    evidence: Evidence,
+    observations: list[dict[str, Any]],
+    crops: list[Any],
+    output: Path,
+    *,
+    show_predictions: bool,
+) -> Path:
+    tile_width = 300
+    image_height = 220
+    caption_height = 96 if show_predictions else 64
+    tile_height = image_height + caption_height
+    columns = 5
+    rows = max(1, math.ceil(len(crops) / columns))
+
+    board = Image.new(
+        "RGB",
+        (columns * tile_width, rows * tile_height),
+        "white",
+    )
+    draw = ImageDraw.Draw(board)
+
+    for index, (observation, crop_bgr) in enumerate(
+        zip(observations, crops)
+    ):
+        column = index % columns
+        row = index // columns
+        x = column * tile_width
+        y = row * tile_height
+
+        crop = fit(
+            to_pil(crop_bgr),
+            tile_width,
+            image_height,
+        )
+        board.paste(crop, (x, y))
+
+        first_line = (
+            f"{observation['tile']} | "
+            f"{observation['offset_seconds']:+.2f} s | "
+            f"{observation['phase']}"
+        )
+        if show_predictions:
+            caption = (
+                f"{first_line}\n"
+                f"raw {str(observation['raw_state']).upper()} "
+                f"{float(observation['raw_confidence']):.2f} | "
+                f"final {str(observation['state']).upper()} "
+                f"{float(observation['confidence']):.2f}"
+            )
+        else:
+            caption = first_line
+
+        draw.multiline_text(
+            (x + 7, y + image_height + 6),
+            caption,
+            fill="black",
+            font=font(16),
+            spacing=2,
+        )
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    board.save(output, quality=96)
+    return output
+
+
+def state_timeline_prompt(
+    prediction: ApproachPrediction,
+    observations: list[dict[str, Any]],
+) -> str:
+    tile_offsets = ", ".join(
+        f"{item['tile']}={float(item['offset_seconds']):+.3f}s"
+        for item in observations
+    )
+    return f"""
+Image 1 contains chronological crops of the same physical motor vehicle signal,
+{prediction.relevant_candidate_id}. It has already been selected as the signal
+controlling the ego vehicle.
+
+Classify only the illuminated colour in every tile. Read left to right and top
+to bottom. Do not infer colour from traffic behaviour. A later red tile replaces
+an earlier green tile.
+
+Tile offsets:
+{tile_offsets}
+
+Return exactly:
+{{
+  "observations": [
+    ["T01", true, "green", 0.95],
+    ["T02", true, "yellow", 0.90],
+    ["T03", true, "red", 0.94]
+  ]
+}}
+
+Each item is [tile_id, visible, state, confidence].
+Allowed states: red, yellow, red_yellow, green, off, unknown.
+Return one item for every tile and no prose.
+""".strip()
+
+
+def parsed_timeline_observations(
+    raw_response: str,
+    expected_observations: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    offset_by_tile = {
+        str(item["tile"]): float(item["offset_seconds"])
+        for item in expected_observations
+    }
+    parsed = first_json_object(raw_response)
+    rows = parsed.get("observations")
+    rows = rows if isinstance(rows, list) else []
+
+    if not rows:
+        pattern = re.compile(
+            r"""
+            \[
+                \s*["']?(T\d{1,3})["']?\s*,
+                \s*(true|false|1|0)\s*,
+                \s*["']?
+                (red_yellow|red|yellow|green|off|unknown)
+                ["']?\s*,
+                \s*([01](?:\.\d+)?)
+                \s*
+            \]
+            """,
+            re.IGNORECASE | re.VERBOSE,
+        )
+        rows = [
+            [
+                match.group(1),
+                match.group(2),
+                match.group(3),
+                match.group(4),
+            ]
+            for match in pattern.finditer(str(raw_response or ""))
+        ]
+
+    parsed_rows: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, (list, tuple)) or len(row) < 4:
+            continue
+        tile = str(row[0] or "").strip().upper()
+        if tile not in offset_by_tile:
+            continue
+        parsed_rows.append(
+            {
+                "tile": tile,
+                "offset_seconds": round(offset_by_tile[tile], 4),
+                "visible": bool_value(row[1], False),
+                "state": normalise_state(row[2]),
+                "confidence": round(
+                    clamp(
+                        finite_float(row[3], 0.0) or 0.0,
+                        0.0,
+                        1.0,
+                    ),
+                    4,
+                ),
+            }
+        )
+    return parsed_rows
+
+
+def boundary_observation(
+    observations: list[dict[str, Any]],
+    target_offset: float,
+) -> Optional[dict[str, Any]]:
+    visible = [
+        observation
+        for observation in observations
+        if (
+            observation.get("tracked", False)
+            and observation.get("state") != "unknown"
+            and (
+                finite_float(observation.get("confidence"), 0.0)
+                or 0.0
+            ) >= 0.45
+        )
+    ]
+    if not visible:
+        return None
+
+    nearest = min(
+        visible,
+        key=lambda item: abs(
+            float(item["offset_seconds"]) - target_offset
+        ),
+    )
+    if (
+        abs(float(nearest["offset_seconds"]) - target_offset)
+        <= STATE_TIMELINE_BOUNDARY_TOLERANCE_SECONDS
+    ):
+        return nearest
+
+    prior = [
+        observation
+        for observation in visible
+        if float(observation["offset_seconds"]) <= target_offset
+    ]
+    if not prior:
+        return None
+    latest = max(
+        prior,
+        key=lambda item: float(item["offset_seconds"]),
+    )
+    if (
+        target_offset - float(latest["offset_seconds"])
+        <= STATE_TIMELINE_MAX_CARRY_SECONDS
+    ):
+        return latest
+    return None
+
+
+def transition_metadata(
+    observations: list[dict[str, Any]],
+    maximum_offset: float,
+) -> tuple[list[str], bool, str]:
+    sequence = compress_known_states(
+        observations,
+        maximum_offset=maximum_offset,
+    )
+    changed = len(sequence) > 1
+    last_transition = (
+        f"{sequence[-2]}_to_{sequence[-1]}"
+        if changed
+        else ""
+    )
+    return sequence, changed, last_transition
+
+
+def timeline_state_rows(
+    approach: Approach,
+    observations: list[dict[str, Any]],
+) -> dict[str, dict[str, Any]]:
+    first_crossing = min(
+        event.source_event_start_seconds
+        for event in approach.events
+    )
+    result: dict[str, dict[str, Any]] = {}
+
+    for event in approach.events:
+        start_offset = (
+            event.source_event_start_seconds - first_crossing
+        )
+        end_offset = (
+            event.source_event_end_seconds - first_crossing
+        )
+        start_observation = boundary_observation(
+            observations,
+            start_offset,
+        )
+        end_observation = boundary_observation(
+            observations,
+            end_offset,
+        )
+
+        state_at_start = (
+            str(start_observation["state"])
+            if start_observation is not None
+            else "unknown"
+        )
+        state_at_end = (
+            str(end_observation["state"])
+            if end_observation is not None
+            else "unknown"
+        )
+
+        during = [
+            observation
+            for observation in observations
+            if (
+                observation.get("state") != "unknown"
+                and start_offset
+                - STATE_TIMELINE_BOUNDARY_TOLERANCE_SECONDS
+                <= float(observation["offset_seconds"])
+                <= end_offset
+                + STATE_TIMELINE_BOUNDARY_TOLERANCE_SECONDS
+            )
+        ]
+        ordered_states = [
+            str(observation["state"])
+            for observation in during
+        ]
+        changed_during = any(
+            left != right
+            for left, right in zip(
+                ordered_states,
+                ordered_states[1:],
+            )
+        )
+        if (
+            state_at_start != "unknown"
+            and state_at_end != "unknown"
+            and state_at_start != state_at_end
+        ):
+            changed_during = True
+
+        if ordered_states:
+            counts = Counter(ordered_states)
+            maximum = max(counts.values())
+            tied = {
+                state
+                for state, count in counts.items()
+                if count == maximum
+            }
+            dominant = (
+                state_at_end
+                if state_at_end in tied
+                else ordered_states[-1]
+            )
+        elif state_at_start != "unknown":
+            dominant = state_at_start
+        else:
+            dominant = state_at_end
+
+        confidence_values = [
+            float(item["confidence"])
+            for item in (start_observation, end_observation)
+            if item is not None
+        ]
+        state_confidence = (
+            min(confidence_values)
+            if confidence_values
+            else 0.0
+        )
+
+        sequence_before, transition_before, last_transition = (
+            transition_metadata(
+                observations,
+                start_offset,
+            )
+        )
+        evidence = (
+            f"Selected signal colour timeline before crossing: "
+            f"{' -> '.join(sequence_before) or 'unknown'}; "
+            f"crossing start={state_at_start}, end={state_at_end}"
+        )
+        result[event.sequence_id] = {
+            "state_at_start": state_at_start,
+            "state_at_end": state_at_end,
+            "dominant_state": dominant,
+            "state_changed": changed_during,
+            "signal_visible_at_start": (
+                start_observation is not None
+                and abs(
+                    float(start_observation["offset_seconds"])
+                    - start_offset
+                )
+                <= STATE_TIMELINE_BOUNDARY_TOLERANCE_SECONDS
+            ),
+            "state_confidence": round(state_confidence, 4),
+            "evidence": evidence,
+            "signal_sequence_before_crossing": sequence_before,
+            "transition_before_crossing": transition_before,
+            "last_transition_before_crossing": last_transition,
+        }
+
+    return result
+
+
+def colour_timeline_resolved(
+    states: dict[str, dict[str, Any]],
+) -> bool:
+    return all(
+        row["dominant_state"] in {
+            "red",
+            "green",
+            "yellow",
+            "red_yellow",
+        }
+        and (
+            finite_float(row.get("state_confidence"), 0.0)
+            or 0.0
+        ) >= MIN_STATE_CONFIDENCE
+        for row in states.values()
+    )
+
+
+def merge_gemma_colour_observations(
+    classical: list[dict[str, Any]],
+    gemma: list[dict[str, Any]],
+) -> bool:
+    gemma_by_tile = {
+        str(item["tile"]): item
+        for item in gemma
+    }
+    changed = False
+
+    for observation in classical:
+        fallback = gemma_by_tile.get(str(observation["tile"]))
+        if fallback is None:
+            continue
+        fallback_confidence = finite_float(
+            fallback.get("confidence"),
+            0.0,
+        ) or 0.0
+        current_confidence = finite_float(
+            observation.get("confidence"),
+            0.0,
+        ) or 0.0
+        fallback_state = normalise_state(fallback.get("state"))
+
+        if (
+            fallback.get("visible", False)
+            and fallback_state != "unknown"
+            and fallback_confidence
+            >= STATE_COLOUR_GEMMA_OVERRIDE_CONFIDENCE
+            and (
+                observation.get("state") == "unknown"
+                or current_confidence < STATE_COLOUR_MIN_CONFIDENCE
+            )
+        ):
+            observation["raw_state"] = fallback_state
+            observation["raw_confidence"] = round(
+                fallback_confidence,
+                4,
+            )
+            observation["scores"][fallback_state] = max(
+                float(
+                    observation["scores"].get(
+                        fallback_state,
+                        0.0,
+                    )
+                ),
+                fallback_confidence,
+            )
+            observation["source"] = "gemma_ambiguous_fallback"
+            changed = True
+
+    if changed:
+        smooth_colour_observations(classical)
+    return changed
+
+
+def preserve_base_for_review(
+    base: ApproachPrediction,
+    reason: str,
+) -> ApproachPrediction:
+    has_base_state = any(
+        row.get("dominant_state") in {
+            "red",
+            "green",
+            "yellow",
+            "red_yellow",
+        }
+        for row in base.convoy_states.values()
+    )
+    states = (
+        base.convoy_states
+        if has_base_state
+        else {
+            sequence_id: {
+                **row,
+                "state_at_start": "unknown",
+                "state_at_end": "unknown",
+                "dominant_state": "unknown",
+                "state_changed": False,
+                "signal_visible_at_start": False,
+                "state_confidence": 0.0,
+                "evidence": reason,
+            }
+            for sequence_id, row in base.convoy_states.items()
+        }
+    )
+    return ApproachPrediction(
+        approach_id=base.approach_id,
+        method=f"{base.method}+colour_timeline_review",
+        model_id=base.model_id,
+        decision="uncertain",
+        candidate_source=base.candidate_source,
+        relevant_candidate_id=base.relevant_candidate_id,
+        relevant_box_2d=base.relevant_box_2d,
+        ego_manoeuvre=base.ego_manoeuvre,
+        relevance_confidence=base.relevance_confidence,
+        last_visible_state=base.last_visible_state,
+        last_visible_offset_seconds=base.last_visible_offset_seconds,
+        evidence=f"{base.evidence} | {reason}",
+        convoy_states=states,
+        raw_response=base.raw_response,
+        runtime_device=base.runtime_device,
+        model_load_mode=base.model_load_mode,
+    )
+
+
+def prediction_from_colour_timeline(
+    base: ApproachPrediction,
+    evidence: Evidence,
+    observations: list[dict[str, Any]],
+    *,
+    gemma_fallback_raw: str = "",
+    gemma_used: bool = False,
+) -> ApproachPrediction:
+    convoy_states = timeline_state_rows(
+        evidence.approach,
+        observations,
+    )
+    resolved = colour_timeline_resolved(convoy_states)
+    visible = [
+        item
+        for item in observations
+        if (
+            item.get("state") != "unknown"
+            and (
+                finite_float(item.get("confidence"), 0.0)
+                or 0.0
+            ) >= 0.45
+        )
+    ]
+    last_visible = visible[-1] if visible else None
+    sequence = compress_known_states(observations)
+
+    evidence.state_timeline_observations = [
+        {
+            key: value
+            for key, value in item.items()
+            if key not in {"component_areas", "centroids"}
+        }
+        for item in observations
+    ]
+    evidence.state_timeline_offsets = [
+        float(item["offset_seconds"])
+        for item in observations
+    ]
+    evidence.approach_signal_sequence = sequence
+    evidence.state_classifier_method = (
+        "hsv_lab_viterbi+gemma_ambiguous"
+        if gemma_used
+        else "hsv_lab_viterbi"
+    )
+
+    timeline_summary = ", ".join(
+        f"{float(item['offset_seconds']):+.2f}s={item['state']}"
+        for item in visible
+    )
+    return ApproachPrediction(
+        approach_id=base.approach_id,
+        method=(
+            f"{base.method}+{evidence.state_classifier_method}"
+        ),
+        model_id=base.model_id,
+        decision="confident" if resolved else "uncertain",
+        candidate_source=base.candidate_source,
+        relevant_candidate_id=base.relevant_candidate_id,
+        relevant_box_2d=base.relevant_box_2d,
+        ego_manoeuvre=base.ego_manoeuvre,
+        relevance_confidence=base.relevance_confidence,
+        last_visible_state=(
+            str(last_visible["state"])
+            if last_visible is not None
+            else "unknown"
+        ),
+        last_visible_offset_seconds=(
+            float(last_visible["offset_seconds"])
+            if last_visible is not None
+            else None
+        ),
+        evidence=(
+            f"{base.evidence} | Selected signal temporal colour sequence: "
+            f"{' -> '.join(sequence) or 'unknown'}"
+        ),
+        convoy_states=convoy_states,
+        raw_response=json.dumps(
+            {
+                "relevance_response": base.raw_response,
+                "state_classifier": evidence.state_classifier_method,
+                "state_timeline_observations": (
+                    evidence.state_timeline_observations
+                ),
+                "gemma_ambiguous_response": gemma_fallback_raw,
+                "timeline_summary": timeline_summary,
+            },
+            ensure_ascii=False,
+        ),
+        runtime_device=base.runtime_device,
+        model_load_mode=base.model_load_mode,
+    )
+
+
+def refine_selected_signal_timeline(
+    model: Any,
+    processor: Any,
+    model_id: str,
+    method: str,
+    evidence: Evidence,
+    base: ApproachPrediction,
+) -> ApproachPrediction:
+    if not RUN_SELECTED_SIGNAL_TIMELINE_REFINEMENT:
+        return base
+    if (
+        base.relevant_candidate_id is None
+        or base.candidate_source != "yolo_candidate"
+        or base.relevance_confidence < MIN_RELEVANCE_CONFIDENCE
+    ):
+        return base
+
+    observations, crops = build_selected_signal_samples(
+        evidence,
+        base,
+    )
+    if not observations:
+        return preserve_base_for_review(
+            base,
+            "Could not extract the selected signal colour timeline",
+        )
+
+    approach_directory = (
+        OUTPUT_DIRECTORY
+        / "approaches"
+        / evidence.approach.approach_id
+    )
+    input_path = write_selected_signal_timeline_board(
+        evidence,
+        observations,
+        crops,
+        approach_directory / "selected_signal_timeline_input.jpg",
+        show_predictions=False,
+    )
+    evidence.state_timeline_input_path = input_path
+
+    states = timeline_state_rows(
+        evidence.approach,
+        observations,
+    )
+    gemma_raw = ""
+    gemma_used = False
+
+    if (
+        USE_GEMMA_FOR_AMBIGUOUS_COLOUR_CROPS
+        and not colour_timeline_resolved(states)
+    ):
+        print(
+            f"  Colour timeline ambiguous for "
+            f"{base.relevant_candidate_id}; running Gemma crop fallback"
+        )
+        fallback = run_model(
+            model,
+            processor,
+            model_id,
+            method,
+            evidence,
+            [input_path],
+            state_timeline_prompt(
+                base,
+                observations,
+            ),
+            STATE_TIMELINE_IMAGE_TOKEN_BUDGET,
+            STATE_TIMELINE_MAX_NEW_TOKENS,
+        )
+        gemma_raw = fallback.raw_response
+        parsed = parsed_timeline_observations(
+            gemma_raw,
+            observations,
+        )
+        gemma_used = merge_gemma_colour_observations(
+            observations,
+            parsed,
+        )
+
+    final_path = write_selected_signal_timeline_board(
+        evidence,
+        observations,
+        crops,
+        approach_directory / "selected_signal_timeline.jpg",
+        show_predictions=True,
+    )
+    evidence.state_timeline_path = final_path
+
+    prediction = prediction_from_colour_timeline(
+        base,
+        evidence,
+        observations,
+        gemma_fallback_raw=gemma_raw,
+        gemma_used=gemma_used,
+    )
+
+    for sequence_id, state in prediction.convoy_states.items():
+        before = " -> ".join(
+            state.get("signal_sequence_before_crossing", [])
+        ) or "unknown"
+        print(
+            f"    {sequence_id}: before={before}; "
+            f"crossing={state['state_at_start']} -> "
+            f"{state['state_at_end']}; "
+            f"changed_during={state['state_changed']}"
+        )
+
+    if not colour_timeline_resolved(prediction.convoy_states):
+        return preserve_base_for_review(
+            prediction,
+            "Temporal colour evidence remains ambiguous; "
+            "inspect selected_signal_timeline.jpg",
+        )
+    return prediction
+
+
+def safe_filename(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(value or ""))
+    return cleaned.strip("._") or "item"
+
+
+def state_colour(state: str) -> tuple[int, int, int]:
+    colours = {
+        "red": (30, 30, 235),
+        "green": (30, 190, 30),
+        "yellow": (0, 220, 255),
+        "red_yellow": (0, 150, 255),
+        "off": (120, 120, 120),
+        "unknown": (180, 180, 180),
+    }
+    return colours.get(str(state or "unknown").lower(), (180, 180, 180))
+
+
+def resize_frame_for_verification(frame: Any) -> Any:
+    height, width = frame.shape[:2]
+    if VERIFICATION_MAX_WIDTH <= 0 or width <= VERIFICATION_MAX_WIDTH:
+        return frame
+
+    scale = VERIFICATION_MAX_WIDTH / float(width)
+    target_height = max(2, int(round(height * scale)))
+    if target_height % 2:
+        target_height += 1
+
+    return cv2.resize(
+        frame,
+        (VERIFICATION_MAX_WIDTH, target_height),
+        interpolation=cv2.INTER_AREA,
+    )
+
+
+def candidate_observation_at_time(
+    candidate: Candidate,
+    source_seconds: float,
+) -> Optional[Observation]:
+    observation = candidate.nearest_observation(source_seconds)
+    if observation is None:
+        return None
+    if (
+        abs(observation.source_seconds - source_seconds)
+        > VERIFICATION_CANDIDATE_MAX_TIME_GAP_SECONDS
+    ):
+        return None
+    return observation
+
+
+def active_events_at_time(
+    approach: Approach,
+    source_seconds: float,
+) -> list[ConvoyEvent]:
+    return [
+        event
+        for event in approach.events
+        if (
+            event.source_event_start_seconds
+            <= source_seconds
+            <= event.source_event_end_seconds
+        )
+    ]
+
+
+def draw_text_panel(
+    frame: Any,
+    lines: list[str],
+    *,
+    top: int = 0,
+    panel_height: int = 132,
+) -> None:
+    overlay = frame.copy()
+    cv2.rectangle(
+        overlay,
+        (0, top),
+        (frame.shape[1], min(frame.shape[0], top + panel_height)),
+        (0, 0, 0),
+        -1,
+    )
+    cv2.addWeighted(overlay, 0.68, frame, 0.32, 0.0, frame)
+
+    font_scale = max(0.55, min(0.9, frame.shape[1] / 1700.0))
+    thickness = max(1, int(round(font_scale * 2)))
+    y = top + 29
+    for line in lines[:4]:
+        cv2.putText(
+            frame,
+            str(line),
+            (14, y),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            font_scale,
+            (255, 255, 255),
+            thickness,
+            cv2.LINE_AA,
+        )
+        y += 30
+
+
+def timeline_observation_at_time(
+    evidence: Evidence,
+    source_seconds: float,
+) -> Optional[dict[str, Any]]:
+    if not evidence.state_timeline_observations:
+        return None
+    nearest = min(
+        evidence.state_timeline_observations,
+        key=lambda item: abs(
+            float(item.get("source_seconds", 0.0)) - source_seconds
+        ),
+    )
+    if (
+        abs(float(nearest.get("source_seconds", 0.0)) - source_seconds)
+        > max(0.40, STATE_TIMELINE_STEP_SECONDS * 1.6)
+    ):
+        return None
+    return nearest
+
+
+def draw_verification_frame(
+    frame: Any,
+    evidence: Evidence,
+    prediction: ApproachPrediction,
+    source_seconds: float,
+    *,
+    focus_sequence_id: Optional[str] = None,
+) -> Any:
+    frame = resize_frame_for_verification(frame)
+    height, width = frame.shape[:2]
+
+    first_crossing = min(
+        event.source_event_start_seconds
+        for event in evidence.approach.events
+    )
+    active_events = active_events_at_time(
+        evidence.approach,
+        source_seconds,
+    )
+
+    selected_id = prediction.relevant_candidate_id
+
+    for candidate in evidence.candidates:
+        observation = candidate_observation_at_time(
+            candidate,
+            source_seconds,
+        )
+        if observation is None:
+            continue
+
+        x1, y1, x2, y2 = normalised_box_to_pixels(
+            observation.box,
+            width,
+            height,
+        )
+        selected = candidate.candidate_id == selected_id
+        # A neutral magenta box marks the selected physical signal.
+        # Do not colour every frame using one aggregate prediction because that
+        # can visually label a red frame as green, or vice versa.
+        colour = (
+            (255, 0, 255)
+            if selected
+            else (255, 190, 40)
+        )
+        thickness = 5 if selected else 2
+
+        cv2.rectangle(
+            frame,
+            (x1, y1),
+            (x2, y2),
+            colour,
+            thickness,
+        )
+        label = candidate.candidate_id
+        if selected:
+            label += " SELECTED"
+        cv2.putText(
+            frame,
+            label,
+            (max(2, x1), max(28, y1 - 7)),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.68,
+            colour,
+            2,
+            cv2.LINE_AA,
+        )
+
+    event_lines: list[str] = []
+    for event in active_events:
+        state = prediction.convoy_states.get(
+            event.sequence_id,
+            {},
+        )
+        event_lines.append(
+            (
+                f"CROSSING {event.sequence_id}: "
+                f"{event.cyclist_count} cyclist(s), "
+                f"ego signal={state.get('dominant_state', 'unknown')}, "
+                f"confidence={finite_float(state.get('state_confidence'), 0.0):.2f}"
+            )
+        )
+
+    selected_text = selected_id or prediction.candidate_source
+    current_observation = timeline_observation_at_time(
+        evidence,
+        source_seconds,
+    )
+    if current_observation is None:
+        current_colour = "not sampled"
+    else:
+        current_colour = (
+            f"{str(current_observation.get('state', 'unknown')).upper()} "
+            f"{finite_float(current_observation.get('confidence'), 0.0):.2f}"
+        )
+
+    lines = [
+        (
+            f"{evidence.approach.approach_id} | "
+            f"source={source_seconds:.2f}s | "
+            f"first crossing offset={source_seconds - first_crossing:+.2f}s"
+        ),
+        (
+            f"method={prediction.method} | decision={prediction.decision} | "
+            f"ego manoeuvre={prediction.ego_manoeuvre}"
+        ),
+        (
+            f"selected signal={selected_text} | current colour={current_colour} | "
+            f"relevance={prediction.relevance_confidence:.2f}"
+        ),
+    ]
+
+    if focus_sequence_id:
+        lines.append(f"Verification clip for convoy {focus_sequence_id}")
+    elif event_lines:
+        lines.append(event_lines[0])
+    else:
+        lines.append(
+            "Thin boxes: YOLO candidates | thick box: Gemma selected signal"
+        )
+
+    draw_text_panel(frame, lines)
+
+    if active_events:
+        event = active_events[0]
+        state = prediction.convoy_states.get(event.sequence_id, {})
+        border_colour = state_colour(
+            str(state.get("dominant_state", "unknown"))
+        )
+        border_thickness = max(5, width // 300)
+        cv2.rectangle(
+            frame,
+            (border_thickness // 2, border_thickness // 2),
+            (
+                width - border_thickness // 2 - 1,
+                height - border_thickness // 2 - 1,
+            ),
+            border_colour,
+            border_thickness,
+        )
+
+    return frame
+
+
+def open_verification_writer(
+    output_path: Path,
+    fps: float,
+    frame_size: tuple[int, int],
+) -> tuple[Any, Path]:
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    fourcc = cv2.VideoWriter_fourcc(*VERIFICATION_VIDEO_CODEC)
+    writer = cv2.VideoWriter(
+        str(output_path),
+        fourcc,
+        fps,
+        frame_size,
+    )
+    if writer.isOpened():
+        return writer, output_path
+
+    writer.release()
+    fallback = output_path.with_suffix(".avi")
+    fallback_writer = cv2.VideoWriter(
+        str(fallback),
+        cv2.VideoWriter_fourcc(*"MJPG"),
+        fps,
+        frame_size,
+    )
+    if not fallback_writer.isOpened():
+        fallback_writer.release()
+        raise RuntimeError(
+            f"Could not create verification video: {output_path}"
+        )
+    return fallback_writer, fallback
+
+
+def write_verification_snippet(
+    evidence: Evidence,
+    prediction: ApproachPrediction,
+    start_seconds: float,
+    end_seconds: float,
+    output_path: Path,
+    *,
+    focus_sequence_id: Optional[str] = None,
+) -> Path:
+    source_fps, frame_count, source_width, source_height = video_metadata(
+        evidence.source_video
+    )
+    duration = frame_count / source_fps
+    start_seconds = clamp(start_seconds, 0.0, max(0.0, duration - 0.01))
+    end_seconds = clamp(
+        end_seconds,
+        start_seconds + 0.01,
+        duration,
+    )
+
+    start_frame = max(0, int(math.floor(start_seconds * source_fps)))
+    end_frame = min(
+        frame_count - 1,
+        int(math.ceil(end_seconds * source_fps)),
+    )
+    frame_step = max(
+        1,
+        int(round(source_fps / max(1.0, VERIFICATION_OUTPUT_FPS))),
+    )
+    output_fps = source_fps / frame_step
+
+    if VERIFICATION_MAX_WIDTH > 0 and source_width > VERIFICATION_MAX_WIDTH:
+        scale = VERIFICATION_MAX_WIDTH / float(source_width)
+        output_width = VERIFICATION_MAX_WIDTH
+        output_height = max(2, int(round(source_height * scale)))
+        if output_height % 2:
+            output_height += 1
+    else:
+        output_width = source_width
+        output_height = source_height
+
+    writer, actual_output = open_verification_writer(
+        output_path,
+        output_fps,
+        (output_width, output_height),
+    )
+
+    capture = cv2.VideoCapture(str(evidence.source_video))
+    try:
+        if not capture.isOpened():
+            raise ValueError(
+                f"Could not open source video: {evidence.source_video}"
+            )
+
+        capture.set(cv2.CAP_PROP_POS_FRAMES, start_frame)
+        frame_index = start_frame
+
+        while frame_index <= end_frame:
+            ok, frame = capture.read()
+            if not ok or frame is None:
+                break
+
+            if (frame_index - start_frame) % frame_step == 0:
+                source_seconds = frame_index / source_fps
+                annotated = draw_verification_frame(
+                    frame,
+                    evidence,
+                    prediction,
+                    source_seconds,
+                    focus_sequence_id=focus_sequence_id,
+                )
+                writer.write(annotated)
+
+            frame_index += 1
+    finally:
+        capture.release()
+        writer.release()
+
+    if not actual_output.is_file() or actual_output.stat().st_size == 0:
+        raise RuntimeError(
+            f"Verification video was not written: {actual_output}"
+        )
+
+    return actual_output
+
+
+def save_verification_snippets(
+    evidence: Evidence,
+    prediction: ApproachPrediction,
+) -> tuple[Optional[Path], dict[str, Path]]:
+    if not SAVE_VERIFICATION_SNIPPETS:
+        return None, {}
+
+    approach_directory = (
+        OUTPUT_DIRECTORY
+        / "approaches"
+        / evidence.approach.approach_id
+    )
+    approach_snippet: Optional[Path] = None
+
+    if SAVE_APPROACH_CONTEXT_SNIPPET:
+        approach_snippet = write_verification_snippet(
+            evidence,
+            prediction,
+            evidence.approach.source_start_seconds,
+            evidence.approach.source_end_seconds,
+            approach_directory / "verification_context.mp4",
+        )
+
+    convoy_snippets: dict[str, Path] = {}
+    if SAVE_PER_CONVOY_SNIPPETS:
+        convoy_directory = approach_directory / "convoys"
+        for event in evidence.approach.events:
+            output_path = (
+                convoy_directory
+                / f"{safe_filename(event.sequence_id)}__crossing.mp4"
+            )
+            convoy_snippets[event.sequence_id] = (
+                write_verification_snippet(
+                    evidence,
+                    prediction,
+                    max(
+                        evidence.approach.source_start_seconds,
+                        event.source_event_start_seconds
+                        - CONVOY_SNIPPET_PRE_SECONDS,
+                    ),
+                    min(
+                        evidence.approach.source_end_seconds,
+                        event.source_event_end_seconds
+                        + CONVOY_SNIPPET_POST_SECONDS,
+                    ),
+                    output_path,
+                    focus_sequence_id=event.sequence_id,
+                )
+            )
+
+    return approach_snippet, convoy_snippets
+
+
+def verification_snippets_exist(
+    rows: list[dict[str, Any]],
+) -> bool:
+    if not SAVE_VERIFICATION_SNIPPETS or not rows:
+        return True
+
+    if SAVE_APPROACH_CONTEXT_SNIPPET:
+        approach_path = Path(
+            str(rows[0].get("approach_verification_snippet_path", "") or "")
+        )
+        if not approach_path.is_file():
+            return False
+
+    if SAVE_PER_CONVOY_SNIPPETS:
+        for row in rows:
+            convoy_path = Path(
+                str(row.get("convoy_verification_snippet_path", "") or "")
+            )
+            if not convoy_path.is_file():
+                return False
+
+    return True
+
+
+def prediction_from_existing_rows(
+    approach: Approach,
+    rows: list[dict[str, Any]],
+) -> ApproachPrediction:
+    first = rows[0]
+    box = parse_json_value(first.get("relevant_box_2d"))
+    relevant_box = box if isinstance(box, list) else None
+
+    convoy_states: dict[str, dict[str, Any]] = {}
+    rows_by_sequence = {
+        str(row.get("sequence_id", "") or ""): row
+        for row in rows
+    }
+
+    for event in approach.events:
+        row = rows_by_sequence[event.sequence_id]
+        convoy_states[event.sequence_id] = {
+            "state_at_start": normalise_state(row.get("state_at_start")),
+            "state_at_end": normalise_state(row.get("state_at_end")),
+            "dominant_state": normalise_state(row.get("dominant_state")),
+            "state_changed": bool_value(
+                row.get("state_changed_during_crossing"),
+                False,
+            ),
+            "signal_visible_at_start": bool_value(
+                row.get("signal_visible_at_crossing_start"),
+                False,
+            ),
+            "state_confidence": clamp(
+                finite_float(row.get("state_confidence"), 0.0) or 0.0,
+                0.0,
+                1.0,
+            ),
+            "evidence": str(row.get("state_evidence", "") or ""),
+        }
+
+    return ApproachPrediction(
+        approach_id=approach.approach_id,
+        method=str(first.get("method", "existing_result") or "existing_result"),
+        model_id=str(first.get("model_id", "") or ""),
+        decision=str(first.get("decision", "confident") or "confident"),
+        candidate_source=str(
+            first.get("candidate_source", "no_relevant_signal")
+            or "no_relevant_signal"
+        ),
+        relevant_candidate_id=(
+            str(first.get("relevant_candidate_id", "") or "").strip()
+            or None
+        ),
+        relevant_box_2d=relevant_box,
+        ego_manoeuvre=str(
+            first.get("ego_manoeuvre", "unknown") or "unknown"
+        ),
+        relevance_confidence=clamp(
+            finite_float(first.get("relevance_confidence"), 0.0) or 0.0,
+            0.0,
+            1.0,
+        ),
+        last_visible_state=normalise_state(
+            first.get("last_visible_state")
+        ),
+        last_visible_offset_seconds=finite_float(
+            first.get("last_visible_offset_seconds")
+        ),
+        evidence=str(first.get("relevance_evidence", "") or ""),
+        convoy_states=convoy_states,
+        raw_response="",
+        runtime_device=str(first.get("runtime_device", "unknown") or "unknown"),
+        model_load_mode=str(
+            first.get("model_load_mode", "existing_result")
+            or "existing_result"
+        ),
+    )
+
+
 def prepare_evidence(
     approach: Approach,
     provider: Any,
@@ -1723,7 +3731,6 @@ answer when the signal disappeared too long before a convoy.
 """.strip()
 
 
-
 def escalation_prompt(approach: Approach, has_candidates: bool) -> str:
     candidate_instruction = (
         """
@@ -1859,13 +3866,62 @@ def model_input_device(model: Any, torch_module: Any) -> Any:
     raise RuntimeError("Could not determine a real model input device")
 
 
+def model_device_summary(model: Any) -> str:
+    device_counts: Counter[str] = Counter()
+    dtype_counts: Counter[str] = Counter()
+
+    for parameter in model.parameters():
+        device_counts[str(parameter.device)] += parameter.numel()
+        if parameter.is_floating_point():
+            dtype_counts[str(parameter.dtype)] += parameter.numel()
+
+    total = sum(device_counts.values()) or 1
+    device_parts = [
+        f"{device}={100.0 * elements / total:.1f}%"
+        for device, elements in device_counts.items()
+    ]
+
+    floating_total = sum(dtype_counts.values()) or 1
+    dtype_parts = [
+        f"{dtype}={100.0 * elements / floating_total:.1f}%"
+        for dtype, elements in dtype_counts.items()
+    ]
+
+    has_hooks = any(
+        getattr(module, "_hf_hook", None) is not None
+        for module in model.modules()
+    )
+    return (
+        f"parameters[{', '.join(device_parts)}], "
+        f"floating_dtypes[{', '.join(dtype_parts)}], "
+        f"accelerate_hooks={has_hooks}"
+    )
+
+
+def make_4bit_quantisation_config(
+    torch_module: Any,
+    bits_and_bytes_config_class: Any,
+) -> Any:
+    return bits_and_bytes_config_class(
+        load_in_4bit=True,
+        bnb_4bit_quant_type=CUDA_4BIT_QUANT_TYPE,
+        bnb_4bit_compute_dtype=resolved_cuda_dtype(torch_module),
+        bnb_4bit_use_double_quant=CUDA_4BIT_DOUBLE_QUANTISATION,
+    )
+
+
 def load_model(model_id: str, *, large_model: bool) -> tuple[Any, Any]:
     try:
         import torch
-        from transformers import AutoModelForMultimodalLM, AutoProcessor
+        from transformers import (
+            AutoModelForMultimodalLM,
+            AutoProcessor,
+            BitsAndBytesConfig,
+        )
     except ImportError as exc:
         raise RuntimeError(
-            "Install torch, transformers and accelerate before running"
+            "Install torch, transformers, accelerate and bitsandbytes "
+            "before running"
         ) from exc
 
     token = os.environ.get(HF_TOKEN_ENVIRONMENT_VARIABLE, "").strip() or None
@@ -1875,15 +3931,49 @@ def load_model(model_id: str, *, large_model: bool) -> tuple[Any, Any]:
         dtype = resolved_cuda_dtype(torch)
         print(
             f"{model_id}: CUDA {torch.cuda.get_device_name(0)}, "
-            f"dtype={dtype}"
+            f"compute_dtype={dtype}"
         )
 
-        if large_model:
+        gc.collect()
+        torch.cuda.empty_cache()
+
+        quantisation_error: Optional[Exception] = None
+        if USE_CUDA_4BIT_QUANTISATION:
+            try:
+                quantisation_config = make_4bit_quantisation_config(
+                    torch,
+                    BitsAndBytesConfig,
+                )
+                model = AutoModelForMultimodalLM.from_pretrained(
+                    model_id,
+                    dtype=dtype,
+                    quantization_config=quantisation_config,
+                    device_map="auto",
+                    max_memory=cuda_max_memory(torch),
+                    low_cpu_mem_usage=True,
+                    token=token,
+                    attn_implementation="sdpa",
+                )
+                load_mode = "cuda_4bit_nf4"
+            except Exception as exc:
+                quantisation_error = exc
+                print(
+                    f"{model_id}: four bit CUDA loading failed: "
+                    f"{type(exc).__name__}: {exc}"
+                )
+                gc.collect()
+                torch.cuda.empty_cache()
+                model = None
+        else:
+            model = None
+
+        if model is None:
             offload_dir = (
                 CUDA_OFFLOAD_DIRECTORY
                 / model_id.replace("/", "__")
             )
             offload_dir.mkdir(parents=True, exist_ok=True)
+
             model = AutoModelForMultimodalLM.from_pretrained(
                 model_id,
                 dtype=dtype,
@@ -1893,18 +3983,15 @@ def load_model(model_id: str, *, large_model: bool) -> tuple[Any, Any]:
                 offload_buffers=True,
                 low_cpu_mem_usage=True,
                 token=token,
+                attn_implementation="sdpa",
             )
-            load_mode = "cuda_with_cpu_offload"
-        else:
-            model = AutoModelForMultimodalLM.from_pretrained(
-                model_id,
-                dtype=dtype,
-                device_map=None,
-                low_cpu_mem_usage=False,
-                token=token,
-            )
-            model = model.to("cuda:0")
-            load_mode = "full_cuda_model"
+            load_mode = "cuda_bfloat16_with_cpu_offload"
+
+            if quantisation_error is not None:
+                print(
+                    f"{model_id}: using BF16 offload fallback because "
+                    "four bit loading was unavailable"
+                )
     else:
         model = AutoModelForMultimodalLM.from_pretrained(
             model_id,
@@ -1912,6 +3999,7 @@ def load_model(model_id: str, *, large_model: bool) -> tuple[Any, Any]:
             device_map=None,
             low_cpu_mem_usage=False,
             token=token,
+            attn_implementation="sdpa",
         )
         load_mode = "cpu"
 
@@ -1919,7 +4007,24 @@ def load_model(model_id: str, *, large_model: bool) -> tuple[Any, Any]:
     device = model_input_device(model, torch)
     setattr(model, "_pipeline_input_device", device)
     setattr(model, "_pipeline_load_mode", load_mode)
+    setattr(
+        model,
+        "_pipeline_compute_dtype",
+        (
+            dtype
+            if torch.cuda.is_available()
+            else next(
+                (
+                    parameter.dtype
+                    for parameter in model.parameters()
+                    if parameter.is_floating_point()
+                ),
+                torch.float32,
+            )
+        ),
+    )
     print(f"{model_id}: load_mode={load_mode}, input_device={device}")
+    print(f"{model_id}: {model_device_summary(model)}")
     return model, processor
 
 
@@ -2239,6 +4344,87 @@ def inference_error(
     )
 
 
+def move_inputs_to_model(
+    inputs: Any,
+    model: Any,
+) -> Any:
+    """
+    Move processor outputs to the model device with matching floating dtype.
+
+    Token IDs, masks and other integer tensors retain their original dtype.
+    Pixel values and other floating tensors use the model compute dtype.
+    """
+    import torch
+
+    device = getattr(model, "_pipeline_input_device")
+    compute_dtype = getattr(
+        model,
+        "_pipeline_compute_dtype",
+        torch.float32,
+    )
+
+    for key, value in list(inputs.items()):
+        if not torch.is_tensor(value):
+            continue
+
+        if value.is_floating_point() and device.type == "cuda":
+            inputs[key] = value.to(
+                device=device,
+                dtype=compute_dtype,
+                non_blocking=True,
+            )
+        else:
+            inputs[key] = value.to(
+                device=device,
+                non_blocking=True,
+            )
+
+    return inputs
+
+
+def set_image_token_budget(processor: Any, token_budget: int) -> None:
+    if token_budget not in SUPPORTED_IMAGE_TOKEN_BUDGETS:
+        raise ValueError(
+            f"Unsupported image token budget {token_budget}. "
+            f"Choose one of {SUPPORTED_IMAGE_TOKEN_BUDGETS}."
+        )
+
+    image_processor = getattr(processor, "image_processor", None)
+    if (
+        image_processor is not None
+        and hasattr(image_processor, "max_soft_tokens")
+    ):
+        image_processor.max_soft_tokens = token_budget
+
+
+def is_cuda_out_of_memory(error: Exception) -> bool:
+    message = str(error).lower()
+    return (
+        "cuda" in message
+        and (
+            "out of memory" in message
+            or "cudaerrormemoryallocation" in message
+        )
+    )
+
+
+def clear_inference_memory(*objects: Any) -> None:
+    for item in objects:
+        try:
+            del item
+        except Exception:
+            pass
+
+    gc.collect()
+    try:
+        import torch
+
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
+    except Exception:
+        pass
+
+
 def run_model(
     model: Any,
     processor: Any,
@@ -2248,6 +4434,7 @@ def run_model(
     images: list[Path],
     prompt: str,
     token_budget: int,
+    max_new_tokens: int = MAX_NEW_TOKENS,
 ) -> ApproachPrediction:
     runtime_device = str(
         getattr(model, "_pipeline_input_device", "unknown")
@@ -2256,57 +4443,106 @@ def run_model(
         getattr(model, "_pipeline_load_mode", "unknown")
     )
 
-    try:
-        image_processor = getattr(processor, "image_processor", None)
-        if (
-            image_processor is not None
-            and hasattr(image_processor, "max_soft_tokens")
-        ):
-            image_processor.max_soft_tokens = token_budget
+    budgets = [token_budget]
+    if (
+        token_budget > OOM_RETRY_IMAGE_TOKEN_BUDGET
+        and OOM_RETRY_IMAGE_TOKEN_BUDGET
+        in SUPPORTED_IMAGE_TOKEN_BUDGETS
+    ):
+        budgets.append(OOM_RETRY_IMAGE_TOKEN_BUDGET)
 
-        paths = validated_images(images)
+    last_error: Optional[Exception] = None
+
+    for attempt_index, current_budget in enumerate(budgets):
+        inputs = None
+        generated = None
         try:
-            inputs = model_inputs_from_paths(processor, paths, prompt)
-        except Exception as path_error:
-            print(
-                f"  Local path preprocessing failed; using Pillow: "
-                f"{path_error}"
+            set_image_token_budget(processor, current_budget)
+            paths = validated_images(images)
+
+            if USE_PILLOW_IMAGE_PREPROCESSING:
+                inputs = model_inputs_from_pillow(
+                    processor,
+                    paths,
+                    prompt,
+                )
+            else:
+                try:
+                    inputs = model_inputs_from_paths(
+                        processor,
+                        paths,
+                        prompt,
+                    )
+                except Exception as path_error:
+                    print(
+                        f"  Local path preprocessing failed; using Pillow: "
+                        f"{path_error}"
+                    )
+                    inputs = model_inputs_from_pillow(
+                        processor,
+                        paths,
+                        prompt,
+                    )
+
+            inputs = move_inputs_to_model(inputs, model)
+
+            input_length = int(inputs["input_ids"].shape[-1])
+            import torch
+            with torch.inference_mode():
+                generated = model.generate(
+                    **inputs,
+                    max_new_tokens=max_new_tokens,
+                    do_sample=False,
+                    use_cache=(attempt_index == 0),
+                )
+            raw = processor.decode(
+                generated[0][input_length:],
+                skip_special_tokens=True,
+            ).strip()
+
+            result = normalise_prediction(
+                evidence.approach,
+                evidence.candidates,
+                method,
+                model_id,
+                first_json_object(raw),
+                raw,
+                runtime_device,
+                load_mode,
             )
-            inputs = model_inputs_from_pillow(processor, paths, prompt)
+            clear_inference_memory(inputs, generated)
+            return result
 
-        device = getattr(model, "_pipeline_input_device")
-        inputs = inputs.to(device)
+        except Exception as exc:
+            last_error = exc
+            clear_inference_memory(inputs, generated)
 
-        input_length = int(inputs["input_ids"].shape[-1])
-        generated = model.generate(
-            **inputs,
-            max_new_tokens=MAX_NEW_TOKENS,
-            do_sample=False,
-        )
-        raw = processor.decode(
-            generated[0][input_length:],
-            skip_special_tokens=True,
-        ).strip()
+            can_retry = (
+                is_cuda_out_of_memory(exc)
+                and attempt_index + 1 < len(budgets)
+            )
+            if can_retry:
+                print(
+                    f"  {method}: CUDA memory exhausted at "
+                    f"{current_budget} vision tokens per image. "
+                    f"Retrying at {budgets[attempt_index + 1]}."
+                )
+                continue
 
-        return normalise_prediction(
-            evidence.approach,
-            evidence.candidates,
-            method,
-            model_id,
-            first_json_object(raw),
-            raw,
-            runtime_device,
-            load_mode,
-        )
-    except Exception as exc:
-        return inference_error(
-            evidence.approach,
-            method,
-            model_id,
-            exc,
-            runtime_device,
-            load_mode,
-        )
+            print(
+                f"  {method} failed: {type(exc).__name__}: {exc}"
+            )
+            break
+
+    assert last_error is not None
+    return inference_error(
+        evidence.approach,
+        method,
+        model_id,
+        last_error,
+        runtime_device,
+        load_mode,
+    )
 
 
 def prediction_is_resolved(prediction: ApproachPrediction) -> bool:
@@ -2331,6 +4567,12 @@ def prediction_is_resolved(prediction: ApproachPrediction) -> bool:
 
 
 def needs_full_scene_fallback(prediction: ApproachPrediction) -> bool:
+    if (
+        prediction.decision == "error"
+        and "out of memory" in prediction.evidence.lower()
+    ):
+        return False
+
     return (
         prediction.candidate_source == "missing_from_yolo"
         or prediction.relevant_candidate_id is None
@@ -2402,6 +4644,7 @@ def prediction_rows(
         rows.append(
             {
                 "sequence_id": event.sequence_id,
+                "pipeline_version": PIPELINE_VERSION,
                 "approach_id": evidence.approach.approach_id,
                 "mapping_id": event.mapping_id,
                 "source_video_id": event.source_video_id,
@@ -2412,6 +4655,22 @@ def prediction_rows(
                 "iso3": event.iso3,
                 "direction": event.direction,
                 "cyclist_count": event.cyclist_count,
+                "signal_sequence_before_crossing": (
+                    state.get("signal_sequence_before_crossing", [])
+                ),
+                "transition_before_crossing": bool_value(
+                    state.get("transition_before_crossing"),
+                    False,
+                ),
+                "last_transition_before_crossing": str(
+                    state.get("last_transition_before_crossing", "") or ""
+                ),
+                "approach_signal_sequence": (
+                    evidence.approach_signal_sequence
+                ),
+                "state_classifier_method": (
+                    evidence.state_classifier_method
+                ),
                 "crossing_start_source_seconds": round(
                     event.source_event_start_seconds,
                     4,
@@ -2469,6 +4728,11 @@ def prediction_rows(
                     else ""
                 ),
                 "detail_board_path": str(evidence.detail_board_path),
+                "state_timeline_path": (
+                    str(evidence.state_timeline_path)
+                    if evidence.state_timeline_path is not None
+                    else ""
+                ),
                 "review_required": (
                     group == "unknown"
                     or prediction.decision != "confident"
@@ -2487,6 +4751,7 @@ def approach_payload(
     prediction: ApproachPrediction,
 ) -> dict[str, Any]:
     return {
+        "pipeline_version": PIPELINE_VERSION,
         "approach_id": evidence.approach.approach_id,
         "mapping_id": evidence.approach.mapping_id,
         "source_video_id": evidence.approach.source_video_id,
@@ -2532,6 +4797,28 @@ def approach_payload(
             }
             for candidate in evidence.candidates
         ],
+        "verification_snippets": {
+            "approach_context": "",
+            "convoys": {},
+        },
+        "state_timeline": {
+            "input_path": (
+                str(evidence.state_timeline_input_path)
+                if evidence.state_timeline_input_path is not None
+                else ""
+            ),
+            "path": (
+                str(evidence.state_timeline_path)
+                if evidence.state_timeline_path is not None
+                else ""
+            ),
+            "offsets_seconds": evidence.state_timeline_offsets,
+            "classifier_method": evidence.state_classifier_method,
+            "approach_signal_sequence": (
+                evidence.approach_signal_sequence
+            ),
+            "observations": evidence.state_timeline_observations,
+        },
         "prediction": {
             "method": prediction.method,
             "model_id": prediction.model_id,
@@ -2554,14 +4841,203 @@ def approach_payload(
     }
 
 
+def simple_result_rows(
+    detailed_rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """
+    Return the compact public schema.
+
+    Confidence is conservative: it is the lower of the traffic light relevance
+    confidence and the state classification confidence.
+    """
+    simple_rows: list[dict[str, Any]] = []
+
+    for row in detailed_rows:
+        state_confidence = clamp(
+            finite_float(row.get("state_confidence"), 0.0) or 0.0,
+            0.0,
+            1.0,
+        )
+        relevance_confidence = clamp(
+            finite_float(row.get("relevance_confidence"), 0.0) or 0.0,
+            0.0,
+            1.0,
+        )
+
+        simple_rows.append(
+            {
+                "sequence_id": str(row.get("sequence_id", "") or ""),
+                "mapping_id": str(row.get("mapping_id", "") or ""),
+                "source_video_id": str(
+                    row.get("source_video_id", "") or ""
+                ),
+                "city": str(row.get("city", "") or ""),
+                "country": str(row.get("country", "") or ""),
+                "cyclist_count": finite_int(
+                    row.get("cyclist_count"),
+                    0,
+                )
+                or 0,
+                "crossing_start_seconds": round(
+                    finite_float(
+                        row.get("crossing_start_source_seconds"),
+                        0.0,
+                    )
+                    or 0.0,
+                    2,
+                ),
+                "crossing_end_seconds": round(
+                    finite_float(
+                        row.get("crossing_end_source_seconds"),
+                        0.0,
+                    )
+                    or 0.0,
+                    2,
+                ),
+                "signal_sequence_before_crossing": " -> ".join(
+                    parse_json_value(
+                        row.get("signal_sequence_before_crossing")
+                    )
+                    or []
+                ),
+                "transition_before_crossing": bool_value(
+                    row.get("transition_before_crossing"),
+                    False,
+                ),
+                "ego_signal_state": str(
+                    row.get("analysis_state_group", "unknown")
+                    or "unknown"
+                ),
+                "state_changed_during_crossing": bool_value(
+                    row.get("state_changed_during_crossing"),
+                    False,
+                ),
+                "confidence": round(
+                    min(state_confidence, relevance_confidence),
+                    2,
+                ),
+                "review_required": bool_value(
+                    row.get("review_required"),
+                    True,
+                ),
+                "verification_snippet": str(
+                    row.get(
+                        "convoy_verification_snippet_path",
+                        "",
+                    )
+                    or ""
+                ),
+                "approach_context_snippet": str(
+                    row.get(
+                        "approach_verification_snippet_path",
+                        "",
+                    )
+                    or ""
+                ),
+            }
+        )
+
+    return simple_rows
+
+
+def write_result_files(
+    detailed_rows: list[dict[str, Any]],
+) -> None:
+    """
+    Write the hidden resume state and the compact public result table.
+    """
+    write_csv_rows(INTERNAL_RESULT_CSV, detailed_rows)
+    write_csv_rows(RESULT_CSV, simple_result_rows(detailed_rows))
+
+
+def result_resume_source() -> Path:
+    """
+    Return the detailed resume file.
+
+    On the first run after this update, migrate the previous detailed public CSV
+    automatically before replacing it with the compact public schema.
+    """
+    if INTERNAL_RESULT_CSV.is_file():
+        return INTERNAL_RESULT_CSV
+
+    if not RESULT_CSV.is_file():
+        return INTERNAL_RESULT_CSV
+
+    rows = read_csv_rows(RESULT_CSV)
+    if not rows:
+        return INTERNAL_RESULT_CSV
+
+    required_detailed_fields = {
+        "sequence_id",
+        "analysis_state_group",
+        "decision",
+        "state_confidence",
+        "relevance_confidence",
+    }
+    if required_detailed_fields.issubset(rows[0]):
+        write_csv_rows(INTERNAL_RESULT_CSV, rows)
+        print(
+            "Migrated the previous detailed result CSV to the hidden "
+            "resume file."
+        )
+
+    return INTERNAL_RESULT_CSV
+
+
+def reusable_existing_result(row: dict[str, Any]) -> bool:
+    sequence_id = str(row.get("sequence_id", "") or "").strip()
+    if not sequence_id:
+        return False
+
+    if str(row.get("pipeline_version", "") or "") != PIPELINE_VERSION:
+        return False
+
+    group = str(
+        row.get("analysis_state_group", "unknown") or "unknown"
+    ).strip().lower()
+    decision = str(
+        row.get("decision", "uncertain") or "uncertain"
+    ).strip().lower()
+
+    confident_resolved = (
+        group in {"red", "green", "transition"}
+        and decision == "confident"
+        and not bool_value(row.get("review_required"), True)
+        and (
+            finite_float(row.get("relevance_confidence"), 0.0) or 0.0
+        ) >= MIN_RELEVANCE_CONFIDENCE
+        and (
+            finite_float(row.get("state_confidence"), 0.0) or 0.0
+        ) >= MIN_STATE_CONFIDENCE
+    )
+    if confident_resolved:
+        return True
+
+    completed_unknown = (
+        not REPROCESS_UNKNOWN_RESULTS
+        and group == "unknown"
+        and decision in {
+            "confident",
+            "uncertain",
+            "no_relevant_signal",
+            "insufficient_resolution",
+        }
+        and bool(str(row.get("model_id", "") or "").strip())
+        and bool(str(row.get("method", "") or "").strip())
+    )
+    return completed_unknown
+
+
 def existing_result_map(path: Path) -> dict[str, dict[str, Any]]:
     if not RESUME_FROM_EXISTING_RESULTS or not path.is_file():
         return {}
-    return {
-        str(row.get("sequence_id", "") or ""): row
-        for row in read_csv_rows(path)
-        if str(row.get("sequence_id", "") or "")
-    }
+
+    reusable: dict[str, dict[str, Any]] = {}
+    for row in read_csv_rows(path):
+        if not reusable_existing_result(row):
+            continue
+        reusable[str(row["sequence_id"])] = row
+    return reusable
 
 
 def write_summary(rows: list[dict[str, Any]]) -> None:
@@ -2617,17 +5093,26 @@ def main() -> None:
             "No confirmed convoy events matched mapping.csv entries"
         )
 
-    existing = existing_result_map(RESULT_CSV)
+    existing = existing_result_map(result_resume_source())
     provider = build_video_provider()
     source_cache: dict[str, Path] = {}
     data_roots = as_path_list(common.get_configs("data"))
 
     evidence_by_id: dict[str, Evidence] = {}
     pending: list[Evidence] = []
+    verification_only: dict[str, ApproachPrediction] = {}
 
     for approach in approaches:
-        if all(event.sequence_id in existing for event in approach.events):
+        existing_rows = [
+            existing[event.sequence_id]
+            for event in approach.events
+            if event.sequence_id in existing
+        ]
+        all_reusable = len(existing_rows) == len(approach.events)
+
+        if all_reusable and verification_snippets_exist(existing_rows):
             continue
+
         print(f"Preparing {approach.approach_id}")
         try:
             evidence = prepare_evidence(
@@ -2639,23 +5124,37 @@ def main() -> None:
         except Exception as exc:
             print(f"  Preparation failed: {exc}")
             continue
-        evidence_by_id[approach.approach_id] = evidence
-        pending.append(evidence)
 
-    if not pending:
+        evidence_by_id[approach.approach_id] = evidence
+
+        if all_reusable:
+            verification_only[approach.approach_id] = (
+                prediction_from_existing_rows(
+                    approach,
+                    existing_rows,
+                )
+            )
+        else:
+            pending.append(evidence)
+
+    if not pending and not verification_only:
         rows = list(existing.values())
-        write_csv_rows(RESULT_CSV, rows)
+        write_result_files(rows)
         write_summary(rows)
-        print("All matching convoy events were already processed.")
+        print(
+            "All matching convoy events and verification snippets "
+            "already exist."
+        )
         return
 
     predictions: dict[str, ApproachPrediction] = {}
 
-    print(f"Loading {E4B_MODEL_ID}")
-    e4b_model, e4b_processor = load_model(
-        E4B_MODEL_ID,
-        large_model=False,
-    )
+    if pending:
+        print(f"Loading {E4B_MODEL_ID}")
+        e4b_model, e4b_processor = load_model(
+            E4B_MODEL_ID,
+            large_model=False,
+        )
 
     for index, evidence in enumerate(pending, start=1):
         print(
@@ -2677,7 +5176,7 @@ def main() -> None:
                 evidence.approach,
                 evidence.candidate_board_path is not None,
             ),
-            E4B_IMAGE_TOKEN_BUDGET,
+            E4B_CANDIDATE_IMAGE_TOKEN_BUDGET,
         )
         selected = primary
 
@@ -2685,7 +5184,7 @@ def main() -> None:
             USE_E4B_FULL_SCENE_FALLBACK
             and needs_full_scene_fallback(primary)
         ):
-            print("Running E4B full scene fallback")
+            print("  Running E4B full scene fallback")
             fallback = run_model(
                 e4b_model,
                 e4b_processor,
@@ -2697,16 +5196,26 @@ def main() -> None:
                     evidence.detail_board_path,
                 ],
                 full_scene_prompt(evidence.approach),
-                E4B_IMAGE_TOKEN_BUDGET,
+                E4B_FULL_SCENE_IMAGE_TOKEN_BUDGET,
             )
             selected = choose_better_prediction(primary, fallback)
 
+        selected = refine_selected_signal_timeline(
+            e4b_model,
+            e4b_processor,
+            E4B_MODEL_ID,
+            "e4b_selected_signal_timeline",
+            evidence,
+            selected,
+        )
+
         predictions[evidence.approach.approach_id] = selected
 
-    e4b_model, e4b_processor = release_model(
-        e4b_model,
-        e4b_processor,
-    )
+    if pending:
+        e4b_model, e4b_processor = release_model(
+            e4b_model,
+            e4b_processor,
+        )
 
     unresolved = [
         evidence
@@ -2751,6 +5260,14 @@ def main() -> None:
                 ),
                 MODEL_12B_IMAGE_TOKEN_BUDGET,
             )
+            twelve_b = refine_selected_signal_timeline(
+                model_12b,
+                processor_12b,
+                MODEL_12B_ID,
+                "12b_selected_signal_timeline",
+                evidence,
+                twelve_b,
+            )
             current = predictions[evidence.approach.approach_id]
             predictions[evidence.approach.approach_id] = (
                 choose_better_prediction(current, twelve_b)
@@ -2764,11 +5281,56 @@ def main() -> None:
     output_by_sequence = dict(existing)
     payloads: list[dict[str, Any]] = []
 
-    for approach_id, prediction in predictions.items():
+    all_predictions = dict(verification_only)
+    all_predictions.update(predictions)
+
+    for approach_id, prediction in all_predictions.items():
         evidence = evidence_by_id[approach_id]
-        for row in prediction_rows(evidence, prediction):
-            output_by_sequence[str(row["sequence_id"])] = row
-        payloads.append(approach_payload(evidence, prediction))
+
+        print(f"Saving verification snippets: {approach_id}")
+        try:
+            approach_snippet, convoy_snippets = save_verification_snippets(
+                evidence,
+                prediction,
+            )
+        except Exception as exc:
+            print(f"  Verification snippet creation failed: {exc}")
+            approach_snippet = None
+            convoy_snippets = {}
+
+        approach_path_text = (
+            str(approach_snippet)
+            if approach_snippet is not None
+            else ""
+        )
+
+        if approach_id in predictions:
+            rows = prediction_rows(evidence, prediction)
+        else:
+            rows = [
+                dict(output_by_sequence[event.sequence_id])
+                for event in evidence.approach.events
+            ]
+
+        for row in rows:
+            sequence_id = str(row["sequence_id"])
+            row["approach_verification_snippet_path"] = (
+                approach_path_text
+            )
+            row["convoy_verification_snippet_path"] = str(
+                convoy_snippets.get(sequence_id, "")
+            )
+            output_by_sequence[sequence_id] = row
+
+        payload = approach_payload(evidence, prediction)
+        payload["verification_snippets"] = {
+            "approach_context": approach_path_text,
+            "convoys": {
+                sequence_id: str(path)
+                for sequence_id, path in convoy_snippets.items()
+            },
+        }
+        payloads.append(payload)
 
     result_rows = sorted(
         output_by_sequence.values(),
@@ -2783,7 +5345,7 @@ def main() -> None:
             str(row.get("sequence_id", "")),
         ),
     )
-    write_csv_rows(RESULT_CSV, result_rows)
+    write_result_files(result_rows)
     write_summary(result_rows)
 
     for payload in payloads:
@@ -2823,8 +5385,13 @@ def main() -> None:
 
     print(f"Convoy counts: {dict(state_counts)}")
     print(f"Cyclist counts: {dict(cyclist_counts)}")
-    print(f"Results: {RESULT_CSV}")
+    print(f"Simple results: {RESULT_CSV}")
     print(f"Summary: {SUMMARY_CSV}")
+    if SAVE_VERIFICATION_SNIPPETS:
+        print(
+            "Verification snippets: "
+            f"{OUTPUT_DIRECTORY / 'approaches'}"
+        )
     print(f"Elapsed: {time.time() - started:.2f} seconds")
 
 

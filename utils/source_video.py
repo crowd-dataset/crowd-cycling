@@ -23,7 +23,7 @@ DEFAULT_TIMEOUT_SECONDS = 300
 DEFAULT_MAX_PAGES = 500
 SOURCE_VIDEO_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]+$")
 VIDEO_EXTENSIONS = {".mp4", ".mov", ".avi", ".mkv"}
-SERVER_ALIASES = ("tue4", "tue5")
+SERVER_ALIASES = ("tue4", "tue5", "tue3")
 
 
 def _safe_config(key: str, default: Any = "") -> Any:
@@ -254,7 +254,8 @@ class SourceVideoProvider:
         if parsed.scheme.lower() not in {"http", "https"}:
             self.logger.warning("Source video server URL must use HTTP or HTTPS")
             return ""
-        if (self.settings.username or self.settings.password or self.settings.token) and parsed.scheme.lower() != "https":
+        has_credentials = self.settings.username or self.settings.password or self.settings.token
+        if has_credentials and parsed.scheme.lower() != "https":
             self.logger.warning("Refusing to send source video credentials over HTTP")
             return ""
 

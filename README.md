@@ -1,204 +1,282 @@
-# youtube-cycling
+# crowd-cycling: do cyclists follow each other across the road?
 
-## Citation and usage of code
-If you use this work for academic work please cite the following paper:
+[![Python Version](https://img.shields.io/badge/python-3.11.9-blue.svg)](https://www.python.org/downloads/release/python-3119/)
+[![Package Manager: uv](https://img.shields.io/badge/package%20manager-uv-green)](https://docs.astral.sh/uv/)
+[![Lint](https://github.com/crowd-dataset/crowd-cycling/actions/workflows/linter.yml/badge.svg)](https://github.com/crowd-dataset/crowd-cycling/actions/workflows/linter.yml)
 
-> 
+When two cyclists cross a road one after the other, does the second one simply go when the first one goes?
+This repository finds such pairs in dashcam footage from cities around the world (the
+[CROWD](https://github.com/crowd-dataset) dataset) and judges each pair on two questions:
 
-The code is open-source and free to use. It is aimed for, but not limited to, academic research. We welcome forking of this repository, pull requests, and any contributions in the spirit of open science and open-source code. For inquiries about collaboration, you may contact Md Shadab Alam (md_shadab_alam@outlook.com) or Pavlo Bazilinskyy (pavlo.bazilinskyy@gmail.com).
+- **Q1.** Does the Follower appear to take the Leader's traffic behaviour into consideration?
+- **Q2.** Do the two cyclists appear to know each other?
+
+![Q1: the Follower takes the Leader's gap, or a car passes between them](figures/q1_idea.gif)
+
+*Q1 from the tracks: the Follower rides through the same gap in crossing traffic as the Leader (left), or a
+vehicle passes between the two (right). Drawn illustration, not footage.*
+
+> **Figures are clickable.** Each chart below opens an interactive version (hover for counts, zoom, toggle
+> series in the legend).
+
+## Contents
+
+- [The question: a 2x2 of following](#the-question-a-2x2-of-following)
+- [How the pipeline works](#how-the-pipeline-works)
+- [Where it stands](#where-it-stands)
+- [Ground truth](#ground-truth)
+- [Getting started](#getting-started)
+- [Running the pipeline](#running-the-pipeline)
+- [Configuration](#configuration)
+- [Repository layout](#repository-layout)
+- [Citation and contact](#citation-and-contact)
+
+## The question: a 2x2 of following
+
+The two answers put each Leader-Follower pair in one cell:
+
+|                                        | **Know each other (Q2 yes)**     | **Do not know each other (Q2 no)** |
+|----------------------------------------|----------------------------------|------------------------------------|
+| **Follower considers the Leader (Q1 yes)** | riding as a unit                 | **cyclist following**              |
+| **Follower decides on their own (Q1 no)**  | independently cautious friends   | incidental co-presence             |
+
+*Cyclist following* is the cell of interest: a stranger taking their crossing decision from the cyclist in
+front. Q1 is about the decision to cross (when and through which gap), not about riding close behind: two
+cyclists in a bike-lane stream are not following each other in this sense.
+
+## How the pipeline works
+
+```mermaid
+flowchart LR
+    A["YOLO detector tracks<br/>(CROWD Parquet / CSV)"] --> B["analysis.py<br/>crossing runs and<br/>candidate pairs"]
+    B --> C["gap_check.py<br/>Q1 from the gaps<br/>in crossing traffic"]
+    C --> D["camera_motion.py<br/>drop turning cameras,<br/>write clips"]
+    D --> E["rider_motion.py<br/>both riders move<br/>against the scene"]
+    E --> F["companion_check.py<br/>Q2 from the tracks,<br/>2x2 cell"]
+    B -.-> G["convoy_traffic_light_pipeline.py<br/>signal state at each crossing"]
+    C -.-> H["gap_unclear.py<br/>why Q1 is unclear"]
+```
+
+<details>
+<summary><b>What each stage does</b> (click to expand)</summary>
+
+1. **`analysis.py`** cleans the detector rows, finds bicycle tracks that cross the road's centre band, groups
+   cyclists who cross in the same direction one after the other (successive crossings), confirms each crossing
+   (person-bicycle association, full road crossing, camera and static-object checks) and writes candidate
+   pairs and confirmed crossing sequences to `data/`.
+2. **`gap_check.py`** decides **Q1** from the vehicles around the crossing point: *A* when a vehicle closes
+   the gap shortly before the Leader enters and shortly after the Follower leaves, with none in between (both
+   went through the same gap); *B* when a vehicle passes between the two; otherwise *unclear*.
+3. **`camera_motion.py`** measures the camera's own motion and drops pairs filmed while the camera car turns
+   (parked bicycles then look like crossing riders). It writes an annotated clip of each kept pair.
+4. **`rider_motion.py`** checks that both riders move against the scene, not just against the moving camera.
+5. **`companion_check.py`** decides **Q2** from the tracks (time in view together, distance in body heights,
+   riding side by side) and assigns the 2x2 cell. An optional vision-language-model check of companionship
+   cues exists but is off: on test pairs it called every pair strangers.
+6. **`convoy_traffic_light_pipeline.py`** adds the traffic-light state at each crossing (YOLO signal tracks,
+   colour along the crossing timeline, Gemma only for unresolved stretches).
+7. **`gap_unclear.py`** sorts the candidates by why Q1 is decided or unclear (figures below).
+
+`cyclist_following_vlm.py` holds the helpers shared by stages 3 to 5, including frame-to-time conversion with
+the video's true frame rate (the video key rounds 29.97 to 30, which put boxes up to ~2.5 s off late in long
+videos).
+
+</details>
+
+## Where it stands
+
+Run of 2026-11-23 over 28,794 detector files. Most candidate pairs cannot be judged on Q1 from the tracks:
+
+[![Pipeline funnel](figures/pipeline_funnel.png)](https://htmlpreview.github.io/?https://github.com/crowd-dataset/crowd-cycling/blob/main/figures/pipeline_funnel.html)
+
+For **58%** of the 5,226 candidate pairs the tracks show no vehicle crossing the riders' path at all, so there
+is no gap to take; the camera car itself is never in its own video, so a gap in front of it is not seen.
+Another 22% have traffic on one side only. This holds on every continent:
+
+[![Why Q1 is decided or unclear, by continent](figures/q1_reasons_by_continent.png)](https://htmlpreview.github.io/?https://github.com/crowd-dataset/crowd-cycling/blob/main/figures/q1_reasons_by_continent.html)
+
+The share of pairs whose Q1 can be decided differs between countries (1% in Japan, 15% in Bangladesh), so
+comparisons between countries compare places where gaps are visible:
+
+[![Share of pairs with Q1 decided, by country](figures/q1_decided_map.png)](https://htmlpreview.github.io/?https://github.com/crowd-dataset/crowd-cycling/blob/main/figures/q1_decided_map.html)
+
+<details>
+<summary><b>The numbers behind the figures</b></summary>
+
+| Why Q1 is decided or unclear | Pairs | Share |
+|---|---:|---:|
+| No crossing traffic seen | 3,047 | 58.3% |
+| Traffic on one side only | 1,166 | 22.3% |
+| Traffic, but none within 4 s of the riders | 495 | 9.5% |
+| A vehicle while the riders are on the road | 187 | 3.6% |
+| **Decided: same gap (Q1 A)** | 239 | 4.6% |
+| **Decided: different gaps (Q1 B)** | 92 | 1.8% |
+
+Per country: [`figures/q1_by_country.csv`](figures/q1_by_country.csv). Rebuild the figures with
+`python readme_figures.py plot` (and `export` on the machine with the run folder; `gif` for the animation).
+
+</details>
+
+## Ground truth
+
+Two reviewers judge 98 short clips (about 11 s each, the Leader boxed in red and the Follower in blue)
+independently, in a web form that asks only Q1 and Q2 (yes or no, each with an optional comment). The form
+never mentions the matrix or "cyclist following", each reviewer has a private link, and neither sees the
+pipeline's labels or the other reviewer's answers. The 2x2 cell is derived from their answers afterwards.
+
+- Analysis plan, written before any answer: [`docs/ground_truth/analysis_plan.md`](docs/ground_truth/analysis_plan.md)
+  (reviewer agreement as Cohen's kappa per question, the reference label, the pipeline scored against it, what
+  the set cannot show, and SHA-256 hashes of the frozen inputs).
+- Review form: [`review/review_form.py`](review/review_form.py) (standard-library server) and
+  [`review/review_form.html`](review/review_form.html).
+- How the 98 clips were selected (it holds the pipeline's labels) is added once both reviewers have finished.
+
+<details>
+<summary><b>Tools used to build and check the review set</b></summary>
+
+- `review_set.py`: builds a shuffled, blind folder of clips with a separate key.
+- `clip_alignment.py`: checks the drawn boxes against YOLO on the clip frames, and redraws clips with the
+  video's true frame rate or with only the Leader and Follower boxed.
+- `vlm_2x2.py`: asks a vision-language model (Gemma 4 31B, Qwen3.8-27B via vLLM) Q1 and Q2 and compares with
+  the pipeline. In tests so far the models were not reliable enough to serve as a judge.
+- `following_model_test.py`: compares vision-language models on hand-labelled pairs.
+
+</details>
 
 ## Getting started
-[![Python Version](https://img.shields.io/badge/python-3.11.9-blue.svg)](https://www.python.org/downloads/release/python-3919/)
-[![Package Manager: uv](https://img.shields.io/badge/package%20manager-uv-green)](https://docs.astral.sh/uv/)
 
 Tested with **Python 3.11.9** and the [`uv`](https://docs.astral.sh/uv/) package manager.
-Follow these steps to set up the project.
 
-**Step 1:** Install `uv`. `uv` is a fast Python package and environment manager. Install it using one of the following methods:
+```bash
+git clone https://github.com/crowd-dataset/crowd-cycling.git
+cd crowd-cycling
+uv python install 3.11.9
+uv sync --frozen
+source .venv/bin/activate
+```
 
-**macOS / Linux (bash/zsh):**
+On Windows activate with `.\.venv\Scripts\Activate.ps1` (PowerShell) or `.\.venv\Scripts\activate.bat` (cmd).
+
+<details>
+<summary><b>Installing uv, and fixing a permission error</b></summary>
+
+Install `uv`:
+
 ```bash
 curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-**Windows (PowerShell):**
-```powershell
-irm https://astral.sh/uv/install.ps1 | iex
-```
+On Windows (PowerShell): `irm https://astral.sh/uv/install.ps1 | iex`. With Python and pip already
+installed: `pip install uv`. Check with `uv --version`.
 
-**Alternative (if you already have Python and pip):**
-```bash
-pip install uv
-```
+If `uv` reports `failed to create directory ... Permission denied (os error 13)`, the folder
+`~/.local/share/uv` (macOS/Linux) or `%LOCALAPPDATA%\uv` (Windows) was created by another user (for example
+with `sudo`). Take it back:
 
-**Step 2:** Fix permissions (if needed):
-
-Sometimes `uv` needs to create a folder under `~/.local/share/uv/python` (macOS/Linux) or `%LOCALAPPDATA%\uv\python` (Windows).
-If this folder was created by another tool (e.g. `sudo`), you may see an error like:
-```lua
-error: failed to create directory ... Permission denied (os error 13)
-```
-
-To fix it, ensure you own the directory:
-
-### macOS / Linux
 ```bash
 mkdir -p ~/.local/share/uv
 chown -R "$(id -un)":"$(id -gn)" ~/.local/share/uv
 chmod -R u+rwX ~/.local/share/uv
 ```
 
-### Windows
-```powershell
-# Create directory if it doesn't exist
-New-Item -ItemType Directory -Force "$env:LOCALAPPDATA\uv"
+On Windows: `icacls "$env:LOCALAPPDATA\uv" /grant "$($env:UserName):(OI)(CI)F"`.
 
-# Ensure you (the current user) own it
-# (usually not needed, but if permissions are broken)
-icacls "$env:LOCALAPPDATA\uv" /grant "$($env:UserName):(OI)(CI)F"
-```
+</details>
 
-**Step 3:** After installing, verify:
+## Running the pipeline
+
+Put the CROWD mapping (`mapping.csv`) and the detector output in the folders named in `config` (see
+[Configuration](#configuration)), then run the stages in order:
+
 ```bash
-uv --version
+python analysis.py                          # crossing runs, candidate pairs, confirmed sequences
+python gap_check.py                         # Q1
+python camera_motion.py                     # turning cameras, clips (downloads the videos it needs)
+python rider_motion.py                      # both riders moving
+python companion_check.py                   # Q2 and the 2x2 cell
+python gap_unclear.py                       # why Q1 is unclear
 ```
 
-**Step 4:** Clone the repository:
-```command line
-git clone https://github.com/Shaadalam9/youtube-cycling.git
-cd youtube-cycling
-```
+`python run_pipeline.py` runs `analysis.py` and then `convoy_traffic_light_pipeline.py`. Every stage writes
+CSV files to `data/`. `camera_motion.py` (the slow stage: it reads the videos) and `companion_check.py` skip
+pairs already in their output, so a stopped run can be started again.
 
-**Step 5:** Ensure correct Python version. If you don’t already have Python 3.11.9 installed, let `uv` fetch it:
-```command line
-uv python install 3.11.9
-```
-The repo should contain a .python-version file so `uv` will automatically use this version.
+<details>
+<summary><b>Output files</b></summary>
 
-**Step 6:** Create and sync the virtual environment. This will create **.venv** in the project folder and install dependencies exactly as locked in **uv.lock**:
-```command line
-uv sync --frozen
-```
+| File | Written by | One row per |
+|---|---|---|
+| `data/cyclist_convoy_candidates.csv`, `..._candidate_members.csv` | `analysis.py` | candidate group / member |
+| `data/cyclist_crossing_events.csv` | `analysis.py` | confirmed crossing |
+| `data/cyclist_crossing_sequences.csv`, `..._sequence_members.csv` | `analysis.py` | confirmed sequence / member |
+| `data/cyclist_gap_candidates.csv` | `gap_check.py` | candidate, with Q1 and the measured gap |
+| `data/cyclist_camera_motion.csv` and `data/cyclist_camera_motion/` | `camera_motion.py` | candidate, with `keep`; annotated clips |
+| `data/cyclist_rider_motion.csv` | `rider_motion.py` | kept candidate, with `both_move` |
+| `data/cyclist_companion_check.csv` | `companion_check.py` | kept candidate, with Q2 and the cell |
 
-**Step 7:** Activate the virtual environment:
+</details>
 
-**macOS / Linux (bash/zsh):**
-```bash
-source .venv/bin/activate
-```
+## Configuration
 
-**Windows (PowerShell):**
-```powershell
-.\.venv\Scripts\Activate.ps1
-```
+Settings are read from `config` (JSON); `default.config` shows the structure and is used when there is no
+`config`. Server credentials go in `secret` (structure in `default.secret`) and never in `config`.
 
-**Windows (cmd.exe):**
-```bat
-.\.venv\Scripts\activate.bat
-```
+<details>
+<summary><b>All settings</b></summary>
 
-**Step 8:** Ensure that dataset are present. Place required datasets (including **mapping.csv**) into the **data/** directory:
+- **`mapping`**: CSV with the cities, countries and videos of the dataset.
+- **`data`**: list of folders with the detector output (YOLO tracks, CSV or Parquet).
+- **`videos`**: folder with the source videos (missing ones are downloaded from the file server when needed).
+- **`ftp_base_url`**: base URL of the file server that holds the videos.
+- **`countries_analyse`**: countries to include; empty for all.
+- **`min_confidence`**: minimum YOLO confidence.
+- **`boundary_left`**, **`boundary_right`**: horizontal limits (image share) of the road-crossing band.
+- **`detector_frame_count_base`**: `1` for one-based detector frame counts (the project default), `0` for
+  zero-based.
+- **`successive_crossing_min_cyclists`**: minimum number of cyclists in a sequence.
+- **`successive_crossing_max_headway_seconds`**: maximum time between neighbouring cyclists' crossings. It
+  applies between neighbours, so A-B and B-C can form one sequence even if A-C is longer.
+- **`successive_crossing_same_direction_only`**: if `true`, a crossing in the opposite direction breaks a
+  sequence.
+- **`convoy_prefilter_enabled`**: if `true`, form candidate groups before the strict crossing checks.
+- **`convoy_candidate_max_lateral_offset`**: maximum vertical distance (image share) between neighbouring
+  candidate tracks where they pass the centre line.
+- **`successive_crossing_post_motion_*`**: how each cyclist moves after leaving the road (continue, turn,
+  stop, reverse) and when that splits a sequence: `enabled`, the observation `window_seconds` and
+  `tail_window_seconds`, `min_observation_seconds`, `exit_margin`, `min_forward_progress`,
+  `continue_progress`, `turn_lateral_threshold`, `reverse_threshold`, `stationary_speed`,
+  `min_stationary_seconds`, `min_confidence_for_split` and `allow_unknown`.
+- **`logger_level`**: `debug`, `info`, `warning` or `error`.
 
+</details>
 
-**Step 9:** Run the code:
-```command line
-python3 analysis.py
-```
+## Repository layout
 
-If the convoy CSVs already exist and only the video-context stage needs to be
-run or repeated, use:
+<details>
+<summary><b>Files and folders</b></summary>
 
-```command line
-python3 convoy_context_pipeline.py
-```
+| Path | What it is |
+|---|---|
+| `analysis.py`, `utils/` | crossing detection and candidate pairs |
+| `gap_check.py`, `camera_motion.py`, `rider_motion.py`, `companion_check.py` | the cyclist-following stages |
+| `cyclist_following_vlm.py` | helpers shared by the stages (sequences, timing, clips) |
+| `convoy_traffic_light_pipeline.py`, `run_pipeline.py` | traffic-light state at each crossing |
+| `gap_unclear.py`, `readme_figures.py` | diagnostics and the README figures |
+| `review/` | the ground-truth review form |
+| `review_set.py`, `clip_alignment.py`, `vlm_2x2.py`, `following_model_test.py` | tools for the review set |
+| `docs/ground_truth/` | the analysis plan of the ground truth |
+| `figures/` | README figures: PNG, interactive HTML, and the data behind them |
+| `common.py`, `custom_logger.py`, `logmod.py` | configuration and logging |
 
-This reuses `cyclist_crossing_sequences.csv` and
-`cyclist_crossing_sequence_members.csv`; it does not rerun cyclist detection.
-It replaces only the two context sidecars, and only after configuration and all
-sequence annotations complete successfully.
+</details>
 
-The analysis runs as a candidate-first convoy pipeline:
+## Citation and contact
 
-1. Clean detector rows and skip empty or malformed detector CSVs safely.
-2. Find moving bicycle tracks that reach the road centre, then form candidate convoys from tracks travelling in
-   the same direction with compatible passage time and lateral position.
-3. Run person/bicycle association, full road-crossing detection, and camera/static-reference false-positive filters
-   only for the candidate convoy bicycles.
-4. Rebuild the convoy from the surviving confirmed crossings.
-5. For every confirmed convoy, sample the automatic traffic-light state at each member's exact passage frame and
-   estimate ego motion once after the final road-exit frame. Context failures never remove confirmed convoys.
+If you use this work for academic work please cite the following paper:
 
-The pipeline writes:
+>
 
-- `data/cyclist_convoy_candidates.csv` and `data/cyclist_convoy_candidate_members.csv` for the pre-crossing stage.
-- `data/cyclist_crossing_events.csv` for confirmed member crossings.
-- `data/cyclist_crossing_sequences.csv` and `data/cyclist_crossing_sequence_members.csv` for final convoys.
-- `data/cyclist_crossing_sequence_context.csv` for convoy-level traffic-light consensus and post-convoy ego motion.
-- `data/cyclist_crossing_sequence_member_context.csv` for per-member automatic traffic-light results.
-- `data/cyclist_crossing_sequence_snippets/` for optional confirmed-convoy video clips.
-
-The batch context stage is non-interactive. Its automatic traffic-light result describes the signal selected as
-relevant to the camera vehicle; it is not necessarily the cyclist-facing signal and is never used to accept or
-reject a convoy. A `mixed` sequence state means the selected automatic states differ between members, not that the
-same physical signal was proven to change. `cyclist_crossing_validation_tool.py` remains available for human review
-and trusted traffic-light labels.
-
-Context rows use explicit statuses such as `known`, `no_detection`, `ambiguous`, `model_unavailable`, and
-`video_unavailable`. Missing source videos are downloaded automatically through the configured FTP/HTTP file server,
-but only after a convoy is confirmed. Set `convoy_context_download_missing_videos=false` to disable this behavior.
-Downloads use `FTP_*` environment variables first, then the project `secret` file, and are validated before being
-atomically moved into the configured video directory.
-
-Set `convoy_snippets_enabled=true` to create one review clip for every confirmed convoy. Each clip begins five
-seconds before the first cyclist enters the road and ends five seconds after the last cyclist exits the road. The
-padding and output folder are configurable, clips are written atomically, and clip failures never remove confirmed
-crossing or context rows. The convoy context CSV records each clip's status, path, source-frame bounds, timestamps,
-and duration. Snippet export can run even when traffic-light and ego-motion context are disabled, and it uses the
-same local-video lookup and FTP fallback. If settings or confirmed convoys change between runs, treat the snippet
-paths in the current context CSV as authoritative; older generated clips are not deleted automatically.
-
-The sequence threshold is applied between neighbouring cyclists. For example, A→B and B→C can form one sequence
-even when the total A→C duration is longer than the threshold. By default, a change of direction breaks a sequence,
-and groups never span different detector CSV segments.
-
-### Configuration of project
-Configuration of the project needs to be defined in `config`. Please use the `default.config` file for the required structure of the file. If no custom config file is provided, `default.config` is used. The config file has the following parameters:
-- **`mapping`**: CSV file that contains mapping data for the cities referenced in the data.
-- **`data`**: List of directories containing data (CSV output from YOLO).
-- **`videos`**: Directory containing the videos used to generate the data.
-- **`always_analyse`**: Always conduct analysis even when pickle files are present (good for testing).
-- **`min_confidence`**: Sets the confidence threshold parameter for YOLO.
-- **`countries_analyse`**: List of countries to include in the analysis. If empty, all countries are analysed.
-- **`vehicles_analyse`**: List of YOLO class IDs to include in the analysis (e.g., `[0]`). If empty, all configured classes are analysed.
-- **`boundary_left`** and **`boundary_right`**: Normalised horizontal boundaries of the road-crossing band.
-- **`detector_frame_count_base`**: Set to `1` for one-based detector frame counts (the project default), or `0` for
-  zero-based CSVs. This is explicit so sparse detections cannot shift video context by one frame.
-- **`successive_crossing_min_cyclists`**: Minimum number of distinct confirmed cyclists required for a sequence.
-- **`successive_crossing_max_headway_seconds`**: Maximum time between neighbouring cyclist passage moments.
-- **`successive_crossing_same_direction_only`**: If `true`, an opposite-direction crossing breaks the sequence.
-- **`convoy_prefilter_enabled`**: If `true`, run candidate convoy formation before strict road-crossing detection.
-- **`convoy_candidate_max_lateral_offset`**: Maximum normalised vertical separation between neighbouring candidate
-  bicycle tracks at their centre-line passage.
-- **`convoy_context_enabled`**: If `true`, run automatic traffic-light and post-convoy ego-motion context after each
-  confirmed convoy is written.
-- **`convoy_context_traffic_light_enabled`** and **`convoy_context_ego_motion_enabled`**: Independently enable the two
-  context estimators.
-- **`convoy_snippets_enabled`**: If `true`, create one video clip per confirmed convoy. The default is `false`.
-- **`convoy_snippet_before_seconds`** and **`convoy_snippet_after_seconds`**: Padding around the earliest cyclist
-  road entry and latest cyclist road exit. Both default to `5.0` seconds.
-- **`convoy_snippet_output_dir`**: Output directory for convoy clips. Relative paths are resolved from the repository
-  root; the default is `data/cyclist_crossing_sequence_snippets`.
-- **`convoy_context_download_missing_videos`**: If `true`, download missing source videos that contain confirmed
-  convoys or requested snippets. The current default is `true`.
-- **`convoy_context_video_download_dir`**: Optional download destination; when empty, use the first `videos` root.
-- **`convoy_context_ftp_timeout_seconds`** and **`convoy_context_ftp_max_pages`**: Timeout and crawl safety limit for
-  FTP/HTTP file-server lookup.
-- **`convoy_context_traffic_light_model_paths`**: Ordered primary/fallback traffic-light model paths.
-- **`convoy_context_traffic_light_window_before_seconds`** and
-  **`convoy_context_traffic_light_window_after_seconds`**: Video window sampled around each cyclist passage.
-- **`convoy_context_ego_lookahead_seconds`**: Video duration sampled after the last cyclist exits the road.
-- **`logger_level`**: Level of console output. Can be: debug, info, warning, error.
-- **`font_family`**: Specifies the font family to be used in outputs.
-- **`font_size`**: Specifies the font size to be used in outputs.
-- **`plotly_template`**: Plotly template to use for figures (e.g., `plotly_white`).
-- **`ftp_base_url`**: Base URL of the remote file server used to retrieve videos.
+The code is open source and free to use. It is aimed for, but not limited to, academic research. We welcome
+forks, pull requests and any contributions in the spirit of open science and open-source code. For inquiries
+about collaboration, contact Md Shadab Alam (md_shadab_alam@outlook.com) or Pavlo Bazilinskyy
+(pavlo.bazilinskyy@gmail.com).

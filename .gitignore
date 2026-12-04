@@ -121,3 +121,5 @@ output.txt
 
 # weights file
 traffic-light-detection/model_weights/roadmarkingsyolov8m.pt
+# crowd-cycling review clips and their key (YouTube-derived video; the key holds the pipeline labels)
+clips/

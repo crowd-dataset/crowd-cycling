@@ -76,7 +76,6 @@ def _cfg_bool(key: str, default: bool) -> bool:
     return bool(default)
 
 
-
 def _as_path_list(value) -> list[str]:
     """Normalise a config value into a list of folder paths."""
     if value is None:
@@ -96,8 +95,6 @@ def _repo_data_dir() -> str:
     out_dir = os.path.join(os.path.abspath(str(repo_root)), "data")
     os.makedirs(out_dir, exist_ok=True)
     return out_dir
-
-
 
 
 def _parse_videos_cell(value) -> list[str]:
@@ -252,10 +249,10 @@ def _iter_mapping_segments(df_mapping: pl.DataFrame):
 
 def _parse_csv_name(file_name: str) -> Optional[dict]:
     """
-    Parse detector CSV names of the form:
-      video_id_start_seconds_fps.csv
+    Parse detector file names of the form:
+      video_id_start_seconds_fps.csv (or .parquet, crowd-city's Parquet copy)
     """
-    if not file_name.lower().endswith(".csv"):
+    if not file_name.lower().endswith((".csv", ".parquet")):
         return None
 
     stem = os.path.splitext(os.path.basename(file_name))[0]
@@ -311,7 +308,14 @@ def _build_csv_index(data_roots: list[str]) -> dict[tuple[str, int], list[dict]]
 def _read_detection_csv(path: str, min_confidence: float) -> Optional[pl.DataFrame]:
     """Read and clean one YOLO detection CSV."""
     try:
-        df = pl.read_csv(path, infer_schema_length=10_000)
+        if path.lower().endswith(".parquet"):
+            # Its unique-id is a float; cast ids here, as the text path below
+            # would turn "1.0" into null.
+            df = pl.read_parquet(path).with_columns(
+                pl.col("yolo-id", "unique-id", "frame-count").cast(pl.Int64, strict=False)
+            )
+        else:
+            df = pl.read_csv(path, infer_schema_length=10_000)
     except Exception as first_exc:
         # A repeated header or another malformed value can appear after Polars
         # has inferred a numeric schema. Retry as text so strict=False casts
